@@ -1,0 +1,137 @@
+# Rad Paint
+
+A fast, friendly, multi-platform paint program in Rust. It runs natively on
+Windows, macOS and Linux through [`eframe`](https://github.com/emilk/egui) and
+`wgpu`, with a canvas built for mouse, pen and trackpad alike.
+
+![Rad Paint](tests/snapshots/main.png)
+
+## Features
+
+- **Nine tools**: pencil, soft brush, eraser, line, rectangle, ellipse, flood
+  fill, eyedropper and airbrush.
+- **Real paint behaviour**: secondary-color drawing with the right mouse
+  button (and right-click on a palette swatch), shift-constrained lines and
+  shapes, adjustable fill tolerance, and soft brush edges that do not turn into
+  blobs where strokes overlap.
+- **Region-based undo/redo**, stored as only the changed rectangle before and
+  after each edit, capped by a memory budget (96 MB / 256 edits by default).
+- **Zoom and pan** from 2% to 1200%, zoom-around-cursor, fit-to-window, and a
+  pixel grid at high zoom.
+- **Files**: open PNG, JPEG, GIF, BMP and WebP (transparency is composited onto
+  paper white); save PNG. Drag an image onto the window, or pass a path on the
+  command line.
+- **A real desktop app**: native file dialogs, unsaved-change prompts before
+  new/open/quit, keyboard shortcuts, a title-bar dirty marker, light / dark /
+  system themes (remembered between launches), and a generated app icon.
+- **No telemetry, no accounts, no network** at runtime.
+
+## Run it
+
+```bash
+cargo run --release
+# or open an image directly
+cargo run --release -- path/to/drawing.png
+```
+
+Requires Rust 1.95 or newer. On Linux, the usual winit/wgpu system dependencies
+are needed (X11 or Wayland, Vulkan or another wgpu backend). On macOS and
+Windows, `cargo run --release` is all you need.
+
+Build a standalone binary:
+
+```bash
+cargo build --release
+./target/release/rad_paint
+```
+
+The app was smoke-tested on Linux/Wayland with an Intel Vulkan adapter. The
+windowing and file-dialog crates are the standard cross-platform ones; no
+platform-specific code is used.
+
+## Controls
+
+| Action | Input |
+| --- | --- |
+| Draw with primary / secondary color | Left-drag / right-drag |
+| Swap colors / default black + white | `X` / `D` |
+| Brush size down / up | `[` / `]` |
+| Pan | `Space` + drag, or middle-drag |
+| Zoom | `Ctrl` + wheel, `Ctrl+=`, `Ctrl+-` |
+| Reset zoom / fit / actual size | `Ctrl+0` / `Ctrl+1` |
+| Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`) |
+| New / open / save / save as | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` |
+| Pixel grid | `G` |
+| Clear canvas | `Delete` |
+| Shortcuts dialog | `F1` |
+
+On macOS, `Command` replaces `Ctrl`. Tool keys are `P` (pencil), `B` (brush),
+`E` (eraser), `L` (line), `R` (rectangle), `O` (ellipse), `F` (fill),
+`I` (eyedropper) and `A` (airbrush).
+
+## How it works
+
+- `src/document.rs` — the opaque RGBA canvas, PNG import/export, dirty tracking.
+- `src/paint.rs` — distance-to-segment brushes, scanline flood fill, shape
+  rasterisation, spray, and diff bounds.
+- `src/history.rs` — a bounded undo/redo stack of cropped `before`/`after`
+  regions.
+- `src/app.rs` — the immediate-mode UI, canvas transform, input handling,
+  dialogs and file workflows.
+- `src/icons.rs` — hand-drawn vector tool icons and the app mark.
+- `src/theme.rs` — the light/dark palette and egui styling.
+- `src/tools.rs` — tool metadata, shortcuts and hints.
+
+An edit snapshots the canvas once while it is in progress, then commits only
+the changed bounding box into history. A full-canvas 1600×1000 edit costs 8 MB
+while it is happening, but a typical brush stroke costs a few kilobytes in
+history. Soft brushes compute coverage from the distance to each stroke segment
+rather than stamping overlapping circles, so edges stay clean.
+
+Texture uploads are limited to dirty rectangles. At 100% and above the canvas
+texture uses nearest-neighbour magnification, below 100% it uses linear
+minification. Zooming, panning and shape previews never touch the document
+buffer.
+
+The whole UI is immediate-mode egui. `PaintApp::show` is independent of eframe,
+which is what lets the snapshot tests drive the real interface headlessly.
+
+## Tests
+
+```bash
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+The suite has 34 tests covering the raster algorithms (line width, soft
+falloff, flood-fill boundaries and tolerance, ellipse geometry, diff bounds),
+document import/export, bounded undo/redo, real pointer painting and undo, shape
+and fill workflows, zoom shortcuts, the new-canvas dialog, and headless UI
+snapshots for light, dark, dialogs and a painted gallery.
+
+Snapshots live in `tests/snapshots/` and need a working wgpu adapter (the
+standard software fallbacks work). Update them intentionally:
+
+```bash
+UPDATE_SNAPSHOTS=force cargo test
+```
+
+## Settings
+
+The theme preference is written immediately to the platform config directory:
+
+- Linux/BSD: `~/.config/rad-paint/settings.conf` (or `$XDG_CONFIG_HOME`)
+- macOS: `~/Library/Application Support/Rad Paint/settings.conf`
+- Windows: `%APPDATA%\Rad Paint\settings.conf`
+
+The file is a plain `theme=light`, `theme=dark` or `theme=system` line.
+
+## Not in 0.1
+
+Rectangular selection, clipboard interop, text layers and curved lines are not
+implemented yet. The toolbar is deliberately small and the file format is PNG,
+so there is no proprietary project file to keep in sync.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

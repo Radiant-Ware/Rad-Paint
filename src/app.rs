@@ -1,0 +1,2875 @@
+//! The paint application: canvas, toolbars, dialogs and file handling.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use egui::{
+    Align, Align2, Color32, ColorImage, CornerRadius, CursorIcon, Frame, Id, Key, KeyboardShortcut,
+    Label, Layout, Margin, Modifiers, Panel, Pos2, Rect, RichText, Sense, Shape, Slider, Stroke,
+    StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, ViewportCommand, WidgetInfo, pos2, vec2,
+};
+
+use crate::{
+    document::{Document, MAX_DIMENSION, MAX_PIXELS},
+    geom::RectI,
+    history::History,
+    icons::{self, Icon},
+    paint::{self, Brush, Rng},
+    theme::{self, ThemeMode},
+    tools::Tool,
+};
+
+const DEFAULT_WIDTH: usize = 1280;
+const DEFAULT_HEIGHT: usize = 800;
+const MIN_ZOOM: f32 = 0.02;
+const MAX_ZOOM: f32 = 12.0;
+const TOAST_TIME: Duration = Duration::from_secs(4);
+
+const PALETTE: [(&str, u32); 12] = [
+    ("Black", 0x1F1D1A),
+    ("Gray", 0x8A847A),
+    ("White", 0xFFFFFF),
+    ("Red", 0xD6452E),
+    ("Orange", 0xEE8A2E),
+    ("Yellow", 0xF2C744),
+    ("Green", 0x4A9B58),
+    ("Teal", 0x2E8F8A),
+    ("Blue", 0x3C6FD1),
+    ("Purple", 0x7B5BB5),
+    ("Brown", 0x8B5E3C),
+    ("Pink", 0xE38AA8),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UiAction {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Quit,
+    Undo,
+    Redo,
+    ClearCanvas,
+    ZoomIn,
+    ZoomOut,
+    Fit,
+    ActualSize,
+    SetTheme(ThemeMode),
+    ShowShortcuts,
+    ShowAbout,
+}
+
+#[derive(Clone, Debug)]
+enum PendingAction {
+    New,
+    Open,
+    OpenPath(PathBuf),
+    Quit,
+}
+
+struct ActiveEdit {
+    button: egui::PointerButton,
+    tool: Tool,
+    color: Color32,
+    fill_color: Color32,
+    size: f32,
+    before: Vec<Color32>,
+    start: Pos2,
+    last: Pos2,
+    current: Pos2,
+}
+
+struct PanDrag {
+    middle: bool,
+}
+
+struct Toast {
+    text: String,
+    at: Instant,
+}
+
+#[derive(Clone)]
+struct Alert {
+    title: String,
+    message: String,
+}
+
+struct NewCanvas {
+    width: u32,
+    height: u32,
+    background: Color32,
+}
+
+impl Default for NewCanvas {
+    fn default() -> Self {
+        Self {
+            width: DEFAULT_WIDTH as u32,
+            height: DEFAULT_HEIGHT as u32,
+            background: Color32::WHITE,
+        }
+    }
+}
+
+pub struct PaintApp {
+    pub(crate) doc: Document,
+    history: History,
+    texture: Option<TextureHandle>,
+    texture_size: [usize; 2],
+
+    tool: Tool,
+    primary: Color32,
+    secondary: Color32,
+    brush_size: f32,
+    tolerance: u8,
+    fill_shapes: bool,
+    recent_colors: Vec<Color32>,
+
+    zoom: f32,
+    pan: Vec2,
+    fit_pending: bool,
+    auto_fit: bool,
+    last_fit_viewport: Option<Vec2>,
+    show_grid: bool,
+
+    active: Option<ActiveEdit>,
+    pan_drag: Option<PanDrag>,
+    rng: Rng,
+
+    file_path: Option<PathBuf>,
+    dirty: bool,
+    toast: Option<Toast>,
+    alert: Option<Alert>,
+    pending_confirm: Option<PendingAction>,
+    new_dialog: Option<NewCanvas>,
+    show_shortcuts: bool,
+    show_about: bool,
+    quitting: bool,
+    theme_mode: ThemeMode,
+    applied_theme: Option<ThemeMode>,
+
+    last_canvas_rect: Option<Rect>,
+    last_canvas_viewport: Option<Rect>,
+    pointer_image: Option<Pos2>,
+    last_title: String,
+}
+
+impl PaintApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
+        let _ = cc;
+        let mut app = Self::blank();
+        app.theme_mode = load_theme_preference().unwrap_or_default();
+        if let Some(path) = initial_path {
+            app.load_path(&path);
+        }
+        app
+    }
+
+    pub fn blank() -> Self {
+        Self {
+            doc: Document::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, Color32::WHITE),
+            history: History::default(),
+            texture: None,
+            texture_size: [0, 0],
+
+            tool: Tool::Brush,
+            primary: Color32::from_rgb(31, 29, 26),
+            secondary: Color32::WHITE,
+            brush_size: 10.0,
+            tolerance: 8,
+            fill_shapes: false,
+            recent_colors: Vec::new(),
+
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+            fit_pending: true,
+            auto_fit: true,
+            last_fit_viewport: None,
+            show_grid: true,
+
+            active: None,
+            pan_drag: None,
+            rng: Rng::new(0x9E37_79B9_7F4A_7C15),
+
+            file_path: None,
+            dirty: false,
+            toast: None,
+            alert: None,
+            pending_confirm: None,
+            new_dialog: None,
+            show_shortcuts: false,
+            show_about: false,
+            quitting: false,
+            theme_mode: ThemeMode::default(),
+            applied_theme: None,
+
+            last_canvas_rect: None,
+            last_canvas_viewport: None,
+            pointer_image: None,
+            last_title: String::new(),
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        if self.applied_theme != Some(self.theme_mode) {
+            theme::apply(&ctx, self.theme_mode);
+            self.applied_theme = Some(self.theme_mode);
+        }
+
+        self.handle_close_request(&ctx);
+        self.handle_dropped_files(&ctx);
+        self.update_pointer_from_previous_frame(&ctx);
+
+        let mut action = None;
+        self.handle_shortcuts(&ctx, &mut action);
+
+        Panel::top("menu_bar")
+            .frame(
+                Frame::new()
+                    .fill(ctx.global_style().visuals.panel_fill)
+                    .inner_margin(Margin::symmetric(10, 4)),
+            )
+            .show(ui, |ui| self.menu_bar(ui, &mut action));
+        self.handle_action(action.take(), &ctx);
+
+        Panel::top("toolbar")
+            .frame(
+                Frame::new()
+                    .fill(ctx.global_style().visuals.panel_fill)
+                    .inner_margin(Margin::symmetric(10, 6)),
+            )
+            .show(ui, |ui| self.toolbar(ui, &mut action));
+        self.handle_action(action.take(), &ctx);
+
+        egui::Panel::left("toolbox")
+            .exact_size(112.0)
+            .resizable(false)
+            .frame(
+                Frame::new()
+                    .fill(ctx.global_style().visuals.panel_fill)
+                    .inner_margin(Margin::symmetric(10, 10)),
+            )
+            .show(ui, |ui| self.sidebar(ui));
+        self.handle_action(action.take(), &ctx);
+
+        Panel::bottom("status_bar")
+            .frame(
+                Frame::new()
+                    .fill(ctx.global_style().visuals.panel_fill)
+                    .inner_margin(Margin::symmetric(12, 4)),
+            )
+            .show(ui, |ui| self.status_bar(ui));
+
+        egui::CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(theme::desk(&ctx))
+                    .inner_margin(Margin::ZERO),
+            )
+            .show(ui, |ui| self.canvas(ui));
+        self.handle_action(action.take(), &ctx);
+
+        self.show_dialogs(&ctx);
+        self.show_toast(&ctx);
+        self.sync_title(&ctx);
+    }
+
+    fn menu_bar(&mut self, ui: &mut Ui, action: &mut Option<UiAction>) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            let (logo_rect, logo_response) =
+                ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+            logo_response.widget_info(|| {
+                WidgetInfo::labeled(egui::accesskit::Role::Image, true, "Rad Paint")
+            });
+            icons::logo(ui.painter(), logo_rect);
+            ui.add_space(4.0);
+
+            ui.menu_button("File", |ui| {
+                if menu_entry(ui, "New…", Some(cmd(Key::N)), true) {
+                    *action = Some(UiAction::New);
+                    ui.close();
+                }
+                if menu_entry(ui, "Open…", Some(cmd(Key::O)), true) {
+                    *action = Some(UiAction::Open);
+                    ui.close();
+                }
+                if menu_entry(ui, "Save", Some(cmd(Key::S)), true) {
+                    *action = Some(UiAction::Save);
+                    ui.close();
+                }
+                if menu_entry(ui, "Save As…", Some(cmd_shift(Key::S)), true) {
+                    *action = Some(UiAction::SaveAs);
+                    ui.close();
+                }
+                ui.separator();
+                if menu_entry(ui, "Quit", None, true) {
+                    *action = Some(UiAction::Quit);
+                    ui.close();
+                }
+            });
+
+            ui.menu_button("Edit", |ui| {
+                if menu_entry(ui, "Undo", Some(cmd(Key::Z)), self.history.can_undo()) {
+                    *action = Some(UiAction::Undo);
+                    ui.close();
+                }
+                if menu_entry(ui, "Redo", Some(cmd_shift(Key::Z)), self.history.can_redo()) {
+                    *action = Some(UiAction::Redo);
+                    ui.close();
+                }
+                ui.separator();
+                if menu_entry(ui, "Clear Canvas", Some(KeyShortcut::DELETE), true) {
+                    *action = Some(UiAction::ClearCanvas);
+                    ui.close();
+                }
+                ui.separator();
+                if menu_entry(ui, "Swap Colors", Some(KeyShortcut::SWAP), true) {
+                    std::mem::swap(&mut self.primary, &mut self.secondary);
+                    ui.close();
+                }
+                if menu_entry(ui, "Default Colors", Some(KeyShortcut::DEFAULT), true) {
+                    self.primary = Color32::from_rgb(31, 29, 26);
+                    self.secondary = Color32::WHITE;
+                    ui.close();
+                }
+            });
+
+            ui.menu_button("View", |ui| {
+                if menu_entry(ui, "Zoom In", Some(cmd(Key::Equals)), true) {
+                    *action = Some(UiAction::ZoomIn);
+                    ui.close();
+                }
+                if menu_entry(ui, "Zoom Out", Some(cmd(Key::Minus)), true) {
+                    *action = Some(UiAction::ZoomOut);
+                    ui.close();
+                }
+                if menu_entry(ui, "Actual Size", Some(cmd(Key::Num1)), true) {
+                    *action = Some(UiAction::ActualSize);
+                    ui.close();
+                }
+                if menu_entry(ui, "Fit to Window", Some(cmd(Key::Num0)), true) {
+                    *action = Some(UiAction::Fit);
+                    ui.close();
+                }
+                ui.separator();
+                ui.checkbox(&mut self.show_grid, "Pixel grid when zoomed in");
+                ui.separator();
+                ui.menu_button("Theme", |ui| {
+                    for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
+                        if ui
+                            .selectable_label(self.theme_mode == mode, mode.label())
+                            .clicked()
+                        {
+                            *action = Some(UiAction::SetTheme(mode));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+
+            ui.menu_button("Help", |ui| {
+                if menu_entry(ui, "Keyboard Shortcuts", Some(KeyShortcut::HELP), true) {
+                    *action = Some(UiAction::ShowShortcuts);
+                    ui.close();
+                }
+                if menu_entry(ui, "About Rad Paint", None, true) {
+                    *action = Some(UiAction::ShowAbout);
+                    ui.close();
+                }
+            });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let name = self.display_name();
+                let marker = if self.dirty { "  •" } else { "" };
+                ui.add(
+                    Label::new(
+                        RichText::new(format!("{name}{marker}"))
+                            .size(12.5)
+                            .color(theme::muted(ui.ctx())),
+                    )
+                    .truncate(),
+                );
+            });
+        });
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, action: &mut Option<UiAction>) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let tool_color = theme::accent(ui.ctx());
+            ui.label(RichText::new(self.tool.name()).strong().color(tool_color));
+            ui.separator();
+
+            let size_enabled = self.tool.uses_size();
+            let size_label = ui.add_enabled(size_enabled, Label::new("Size"));
+            ui.add_enabled(
+                size_enabled,
+                Slider::new(&mut self.brush_size, 1.0..=96.0)
+                    .show_value(false)
+                    .integer(),
+            )
+            .labelled_by(size_label.id);
+            let size_text = if self.tool.uses_size() {
+                format!("{:>2} px", self.brush_size.round() as i32)
+            } else if self.tool == Tool::Pencil {
+                " 1 px".to_owned()
+            } else {
+                " —".to_owned()
+            };
+            ui.add_enabled(
+                size_enabled || self.tool == Tool::Pencil,
+                Label::new(RichText::new(size_text).monospace().size(12.0)),
+            );
+
+            if self.tool == Tool::Fill {
+                ui.separator();
+                let tolerance_label = ui.label("Tolerance");
+                ui.add(
+                    Slider::new(&mut self.tolerance, 0..=100)
+                        .show_value(false)
+                        .integer(),
+                )
+                .labelled_by(tolerance_label.id);
+                ui.label(
+                    RichText::new(format!("{:>3}", self.tolerance))
+                        .monospace()
+                        .size(12.0),
+                );
+            } else if self.tool.can_fill() {
+                ui.separator();
+                ui.checkbox(&mut self.fill_shapes, "Fill shape");
+            }
+
+            ui.separator();
+            let undo = icons::icon_button_sized(
+                ui,
+                Icon::Undo,
+                28.0,
+                false,
+                self.history.can_undo(),
+                "Undo",
+                0.9,
+            );
+            if undo.clicked() {
+                *action = Some(UiAction::Undo);
+            }
+            let redo = icons::icon_button_sized(
+                ui,
+                Icon::Redo,
+                28.0,
+                false,
+                self.history.can_redo(),
+                "Redo",
+                0.9,
+            );
+            if redo.clicked() {
+                *action = Some(UiAction::Redo);
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_sized([28.0, 26.0], egui::Button::new("+"))
+                    .on_hover_text("Zoom in (Ctrl +)")
+                    .clicked()
+                {
+                    *action = Some(UiAction::ZoomIn);
+                }
+                ui.add_sized(
+                    [50.0, 26.0],
+                    Label::new(
+                        RichText::new(format!("{:.0}%", self.zoom * 100.0))
+                            .monospace()
+                            .size(12.0),
+                    ),
+                );
+                if ui
+                    .add_sized([28.0, 26.0], egui::Button::new("−"))
+                    .on_hover_text("Zoom out (Ctrl −)")
+                    .clicked()
+                {
+                    *action = Some(UiAction::ZoomOut);
+                }
+                if ui
+                    .add_sized([36.0, 26.0], egui::Button::new("Fit"))
+                    .on_hover_text("Fit canvas to window")
+                    .clicked()
+                {
+                    *action = Some(UiAction::Fit);
+                }
+                ui.separator();
+                let state = if self.dirty { "Unsaved" } else { "Saved" };
+                ui.label(
+                    RichText::new(state)
+                        .size(11.5)
+                        .color(theme::muted(ui.ctx())),
+                );
+            });
+        });
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        ui.vertical_centered(|ui| {
+            egui::Grid::new("tools_grid")
+                .num_columns(2)
+                .spacing(vec2(6.0, 6.0))
+                .show(ui, |ui| {
+                    for (index, tool) in Tool::ALL.into_iter().enumerate() {
+                        let tooltip = format!(
+                            "{} ({})\n{}",
+                            tool.name(),
+                            tool.shortcut_label(),
+                            tool.hint()
+                        );
+                        let response =
+                            icons::icon_button(ui, tool.icon(), self.tool == tool, true, &tooltip);
+                        if response.clicked() {
+                            self.tool = tool;
+                        }
+                        if index % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                    ui.end_row();
+                });
+        });
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new("COLOR")
+                .size(10.5)
+                .color(theme::muted(ui.ctx())),
+        );
+
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size = vec2(30.0, 26.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let primary = egui::color_picker::color_edit_button_srgba(
+                    ui,
+                    &mut self.primary,
+                    egui::color_picker::Alpha::Opaque,
+                )
+                .on_hover_text("Primary color");
+                let secondary = egui::color_picker::color_edit_button_srgba(
+                    ui,
+                    &mut self.secondary,
+                    egui::color_picker::Alpha::Opaque,
+                )
+                .on_hover_text("Secondary color");
+                for response in [&primary, &secondary] {
+                    ui.painter().rect_stroke(
+                        response.rect.expand(0.5),
+                        CornerRadius::same(4),
+                        Stroke::new(1.0, theme::faint(ui.ctx())),
+                        StrokeKind::Outside,
+                    );
+                }
+                if icons::icon_button_sized(
+                    ui,
+                    Icon::Swap,
+                    22.0,
+                    false,
+                    true,
+                    "Swap colors (X)",
+                    0.8,
+                )
+                .clicked()
+                {
+                    std::mem::swap(&mut self.primary, &mut self.secondary);
+                }
+            });
+        });
+
+        ui.add_space(4.0);
+        let swatch = 19.0;
+        let gap = 4.0;
+        let row_width = 4.0 * swatch + 3.0 * gap;
+        let indent = ((ui.available_width() - row_width) * 0.5).max(0.0);
+        for row in PALETTE.chunks(4) {
+            ui.horizontal(|ui| {
+                ui.add_space(indent);
+                ui.spacing_mut().item_spacing.x = gap;
+                for (name, rgb) in row {
+                    let color = color_from_hex(*rgb);
+                    let response =
+                        icons::color_swatch(ui, color, swatch, self.primary == color, name);
+                    if response.clicked() {
+                        self.primary = color;
+                    }
+                    if response.secondary_clicked() {
+                        self.secondary = color;
+                    }
+                }
+            });
+            ui.add_space(gap);
+        }
+
+        if !self.recent_colors.is_empty() {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("RECENT")
+                    .size(10.5)
+                    .color(theme::muted(ui.ctx())),
+            );
+            let recent = self.recent_colors.clone();
+            for row in recent.chunks(4) {
+                ui.horizontal(|ui| {
+                    ui.add_space(indent);
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for color in row {
+                        let hex = format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
+                        let response = icons::color_swatch(ui, *color, swatch, false, &hex);
+                        if response.clicked() {
+                            self.primary = *color;
+                        }
+                        if response.secondary_clicked() {
+                            self.secondary = *color;
+                        }
+                    }
+                });
+                ui.add_space(gap);
+            }
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.label(
+                RichText::new(format!("{} × {}", self.doc.width(), self.doc.height()))
+                    .monospace()
+                    .size(12.0),
+            );
+            ui.separator();
+            if let Some(image) = self.pointer_image {
+                ui.label(
+                    RichText::new(format!(
+                        "x {:>4}  y {:>4}",
+                        image.x.floor() as i32,
+                        image.y.floor() as i32
+                    ))
+                    .monospace()
+                    .size(12.0)
+                    .color(theme::muted(ui.ctx())),
+                );
+            } else {
+                ui.label(
+                    RichText::new("x    —  y    —")
+                        .monospace()
+                        .size(12.0)
+                        .color(theme::faint(ui.ctx())),
+                );
+            }
+            ui.separator();
+            let hint = if let Some(active) = &self.active {
+                if active.tool.is_shape() {
+                    let start = active.start;
+                    let end = active.current;
+                    format!(
+                        "{} × {} px",
+                        (end.x - start.x).abs().round() as i32,
+                        (end.y - start.y).abs().round() as i32
+                    )
+                } else {
+                    self.tool.hint().to_owned()
+                }
+            } else {
+                self.tool.hint().to_owned()
+            };
+            ui.label(RichText::new(hint).size(11.5).color(theme::muted(ui.ctx())));
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{}%", (self.zoom * 100.0).round() as i32))
+                        .monospace()
+                        .size(12.0)
+                        .color(theme::muted(ui.ctx())),
+                );
+                ui.separator();
+                let history_label = if self.history.undo_len() == 1 {
+                    "1 undo".to_owned()
+                } else {
+                    format!("{} undo", self.history.undo_len())
+                };
+                ui.label(
+                    RichText::new(history_label)
+                        .monospace()
+                        .size(11.5)
+                        .color(theme::faint(ui.ctx())),
+                );
+            });
+        });
+    }
+
+    fn handle_action(&mut self, action: Option<UiAction>, ctx: &egui::Context) {
+        let Some(action) = action else {
+            return;
+        };
+        match action {
+            UiAction::New => self.request_action(PendingAction::New, ctx),
+            UiAction::Open => self.request_action(PendingAction::Open, ctx),
+            UiAction::Save => {
+                self.save(ctx, false);
+            }
+            UiAction::SaveAs => {
+                self.save(ctx, true);
+            }
+            UiAction::Quit => self.request_action(PendingAction::Quit, ctx),
+            UiAction::Undo => {
+                if self.history.undo(&mut self.doc) {
+                    self.dirty = true;
+                    self.pointer_image = None;
+                }
+            }
+            UiAction::Redo => {
+                if self.history.redo(&mut self.doc) {
+                    self.dirty = true;
+                    self.pointer_image = None;
+                }
+            }
+            UiAction::ClearCanvas => self.clear_canvas(),
+            UiAction::ZoomIn => {
+                let viewport = self.zoom_viewport(ctx);
+                self.set_zoom_at(self.zoom * 1.25, viewport.center(), viewport);
+            }
+            UiAction::ZoomOut => {
+                let viewport = self.zoom_viewport(ctx);
+                self.set_zoom_at(self.zoom / 1.25, viewport.center(), viewport);
+            }
+            UiAction::Fit => {
+                self.auto_fit = true;
+                self.fit_pending = true;
+            }
+            UiAction::ActualSize => {
+                let viewport = self.zoom_viewport(ctx);
+                self.set_zoom_at(1.0, viewport.center(), viewport);
+            }
+            UiAction::SetTheme(mode) => {
+                self.theme_mode = mode;
+                theme::apply(ctx, mode);
+                self.applied_theme = Some(mode);
+                if let Err(error) = save_theme_preference(mode) {
+                    log::warn!("could not save theme preference: {error}");
+                }
+            }
+            UiAction::ShowShortcuts => {
+                self.show_shortcuts = true;
+            }
+            UiAction::ShowAbout => {
+                self.show_about = true;
+            }
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context, action: &mut Option<UiAction>) {
+        if self.modal_open() || ctx.text_edit_focused() || egui::Popup::is_any_open(ctx) {
+            return;
+        }
+
+        let hit = |modifiers: Modifiers, key: Key| {
+            ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
+        };
+
+        if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
+            *action = Some(UiAction::SaveAs);
+        } else if hit(Modifiers::COMMAND, Key::S) {
+            *action = Some(UiAction::Save);
+        } else if hit(Modifiers::COMMAND, Key::O) {
+            *action = Some(UiAction::Open);
+        } else if hit(Modifiers::COMMAND, Key::N) {
+            *action = Some(UiAction::New);
+        } else if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+            || hit(Modifiers::COMMAND, Key::Y)
+        {
+            *action = Some(UiAction::Redo);
+        } else if hit(Modifiers::COMMAND, Key::Z) {
+            *action = Some(UiAction::Undo);
+        } else if hit(Modifiers::NONE, Key::Delete) {
+            *action = Some(UiAction::ClearCanvas);
+        } else if hit(Modifiers::NONE, Key::X) {
+            std::mem::swap(&mut self.primary, &mut self.secondary);
+        } else if hit(Modifiers::NONE, Key::D) {
+            self.primary = Color32::from_rgb(31, 29, 26);
+            self.secondary = Color32::WHITE;
+        } else if hit(Modifiers::NONE, Key::G) {
+            self.show_grid = !self.show_grid;
+        } else if hit(Modifiers::NONE, Key::OpenBracket) {
+            self.brush_size = (self.brush_size - 1.0).max(1.0);
+        } else if hit(Modifiers::NONE, Key::CloseBracket) {
+            self.brush_size = (self.brush_size + 1.0).min(96.0);
+        } else if hit(Modifiers::COMMAND, Key::Equals)
+            || hit(Modifiers::COMMAND, Key::Plus)
+            || hit(Modifiers::NONE, Key::Plus)
+            || hit(Modifiers::NONE, Key::Equals)
+        {
+            *action = Some(UiAction::ZoomIn);
+        } else if hit(Modifiers::COMMAND, Key::Minus) || hit(Modifiers::NONE, Key::Minus) {
+            *action = Some(UiAction::ZoomOut);
+        } else if hit(Modifiers::COMMAND, Key::Num0) || hit(Modifiers::NONE, Key::Num0) {
+            *action = Some(UiAction::Fit);
+        } else if hit(Modifiers::COMMAND, Key::Num1) || hit(Modifiers::NONE, Key::Num1) {
+            *action = Some(UiAction::ActualSize);
+        } else if hit(Modifiers::NONE, Key::F1) {
+            *action = Some(UiAction::ShowShortcuts);
+        } else {
+            for tool in Tool::ALL {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, tool.shortcut())) {
+                    self.tool = tool;
+                    break;
+                }
+            }
+        }
+    }
+
+    fn handle_close_request(&mut self, ctx: &egui::Context) {
+        if self.quitting {
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.dirty {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                if self.pending_confirm.is_none() {
+                    self.pending_confirm = Some(PendingAction::Quit);
+                }
+            } else {
+                self.quitting = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        if let Some(path) = dropped.into_iter().next() {
+            self.request_action(PendingAction::OpenPath(path), ctx);
+        }
+    }
+
+    fn request_action(&mut self, action: PendingAction, ctx: &egui::Context) {
+        if self.dirty {
+            self.pending_confirm = Some(action);
+        } else {
+            self.perform_action(action, ctx);
+        }
+    }
+
+    fn perform_action(&mut self, action: PendingAction, ctx: &egui::Context) {
+        match action {
+            PendingAction::New => {
+                self.new_dialog = Some(NewCanvas {
+                    width: self.doc.width() as u32,
+                    height: self.doc.height() as u32,
+                    background: Color32::WHITE,
+                });
+            }
+            PendingAction::Open => {
+                if let Some(path) = pick_open_file() {
+                    self.load_path(&path);
+                }
+            }
+            PendingAction::OpenPath(path) => {
+                self.load_path(&path);
+            }
+            PendingAction::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn clear_canvas(&mut self) {
+        if self.active.is_some() {
+            self.cancel_active();
+        }
+        let before = self.doc.pixels().to_vec();
+        self.doc.fill_all(Color32::WHITE);
+        if self.history.record(&mut self.doc, &before) {
+            self.dirty = true;
+            self.toast("Canvas cleared".to_owned());
+        }
+    }
+
+    fn zoom_viewport(&self, ctx: &egui::Context) -> Rect {
+        self.last_canvas_viewport
+            .unwrap_or_else(|| ctx.content_rect())
+    }
+
+    fn sync_title(&mut self, ctx: &egui::Context) {
+        let marker = if self.dirty { "• " } else { "" };
+        let title = format!("{}{} — Rad Paint", marker, self.display_name());
+        if title != self.last_title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+    }
+
+    fn display_name(&self) -> String {
+        self.file_path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".to_owned())
+    }
+
+    fn modal_open(&self) -> bool {
+        self.alert.is_some()
+            || self.pending_confirm.is_some()
+            || self.new_dialog.is_some()
+            || self.show_shortcuts
+            || self.show_about
+    }
+
+    fn toast(&mut self, text: String) {
+        self.toast = Some(Toast {
+            text,
+            at: Instant::now(),
+        });
+    }
+
+    fn add_recent(&mut self, color: Color32) {
+        let color = Color32::from_rgb(color.r(), color.g(), color.b());
+        self.recent_colors.retain(|existing| *existing != color);
+        self.recent_colors.insert(0, color);
+        self.recent_colors.truncate(8);
+    }
+
+    fn update_pointer_from_previous_frame(&mut self, ctx: &egui::Context) {
+        let Some(rect) = self.last_canvas_rect else {
+            self.pointer_image = None;
+            return;
+        };
+        let pointer = ctx.input(|i| i.pointer.latest_pos());
+        self.pointer_image = pointer
+            .filter(|pos| rect.contains(*pos))
+            .map(|pos| self.screen_to_image(pos, rect.min));
+    }
+
+    fn canvas(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+        response.widget_info(|| WidgetInfo::labeled(egui::accesskit::Role::Canvas, true, "Canvas"));
+        let viewport = response.rect;
+        self.last_canvas_viewport = Some(viewport);
+        if viewport.width() < 8.0 || viewport.height() < 8.0 {
+            return;
+        }
+
+        if self.fit_pending || (self.auto_fit && self.last_fit_viewport != Some(viewport.size())) {
+            self.fit_to(viewport);
+        }
+        let origin = self.canvas_origin(viewport);
+        let canvas_rect = Rect::from_min_size(
+            origin,
+            vec2(
+                self.doc.width() as f32 * self.zoom,
+                self.doc.height() as f32 * self.zoom,
+            ),
+        );
+        self.last_canvas_rect = Some(canvas_rect);
+
+        self.handle_canvas_input(&ctx, &response, viewport, canvas_rect, origin);
+        self.ensure_texture(&ctx);
+
+        painter.rect_filled(viewport, CornerRadius::ZERO, theme::desk(&ctx));
+
+        // A soft offset shadow, then the paper itself.
+        for (offset, alpha) in [(5.0, 10u8), (3.0, 16), (1.5, 24)] {
+            painter.rect_filled(
+                canvas_rect.translate(vec2(offset * 0.6, offset)),
+                CornerRadius::same(2),
+                Color32::from_black_alpha(alpha),
+            );
+        }
+        if let Some(texture) = &self.texture {
+            painter.image(
+                texture.id(),
+                canvas_rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        painter.rect_stroke(
+            canvas_rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, theme::border(&ctx)),
+            StrokeKind::Outside,
+        );
+
+        if self.show_grid && self.zoom >= 8.0 {
+            self.paint_pixel_grid(&painter, canvas_rect, viewport, origin);
+        }
+
+        self.paint_shape_preview(&painter, &ctx, canvas_rect, viewport, origin);
+        self.paint_brush_cursor(&painter, &ctx, canvas_rect);
+    }
+
+    fn fit_to(&mut self, viewport: Rect) {
+        let margin = 56.0;
+        let available = (viewport.size() - vec2(margin * 2.0, margin * 2.0)).max(vec2(1.0, 1.0));
+        let zoom_x = available.x / self.doc.width() as f32;
+        let zoom_y = available.y / self.doc.height() as f32;
+        self.zoom = zoom_x.min(zoom_y).clamp(MIN_ZOOM, 1.0);
+        self.pan = Vec2::ZERO;
+        self.fit_pending = false;
+        self.last_fit_viewport = Some(viewport.size());
+    }
+
+    fn canvas_origin(&self, viewport: Rect) -> Pos2 {
+        let size = vec2(
+            self.doc.width() as f32 * self.zoom,
+            self.doc.height() as f32 * self.zoom,
+        );
+        viewport.center() - size * 0.5 + self.pan
+    }
+
+    fn screen_to_image(&self, screen: Pos2, origin: Pos2) -> Pos2 {
+        let x = ((screen.x - origin.x) / self.zoom).clamp(0.0, self.doc.width() as f32 - 0.0001);
+        let y = ((screen.y - origin.y) / self.zoom).clamp(0.0, self.doc.height() as f32 - 0.0001);
+        pos2(x, y)
+    }
+
+    fn set_zoom_at(&mut self, zoom: f32, focus: Pos2, viewport: Rect) {
+        let new_zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let size = vec2(
+            self.doc.width() as f32 * self.zoom,
+            self.doc.height() as f32 * self.zoom,
+        );
+        let base = viewport.center() - size * 0.5;
+        let image_point = (focus - base - self.pan) / self.zoom;
+        let new_size = vec2(
+            self.doc.width() as f32 * new_zoom,
+            self.doc.height() as f32 * new_zoom,
+        );
+        let new_base = viewport.center() - new_size * 0.5;
+        self.pan = (focus - new_base) - image_point * new_zoom;
+        self.zoom = new_zoom;
+        self.auto_fit = false;
+    }
+
+    fn ensure_texture(&mut self, ctx: &egui::Context) {
+        const TEXTURE_OPTIONS: TextureOptions = TextureOptions {
+            magnification: egui::TextureFilter::Nearest,
+            minification: egui::TextureFilter::Linear,
+            wrap_mode: egui::TextureWrapMode::ClampToEdge,
+            mipmap_mode: None,
+        };
+        let size = [self.doc.width(), self.doc.height()];
+        if self.texture.is_none() || self.texture_size != size {
+            let image = ColorImage::new(size, self.doc.pixels().to_vec());
+            self.texture = Some(ctx.load_texture("rad-paint-canvas", image, TEXTURE_OPTIONS));
+            self.texture_size = size;
+            self.doc.take_dirty();
+            return;
+        }
+        if let Some(dirty) = self.doc.take_dirty() {
+            let pixels = self.doc.region(dirty);
+            let image = ColorImage::new([dirty.width() as usize, dirty.height() as usize], pixels);
+            if let Some(texture) = &mut self.texture {
+                texture.set_partial(
+                    [dirty.x0.max(0) as usize, dirty.y0.max(0) as usize],
+                    image,
+                    TEXTURE_OPTIONS,
+                );
+            }
+        }
+    }
+
+    fn handle_canvas_input(
+        &mut self,
+        ctx: &egui::Context,
+        response: &egui::Response,
+        viewport: Rect,
+        canvas_rect: Rect,
+        origin: Pos2,
+    ) {
+        if self.modal_open() {
+            self.pointer_image = None;
+            return;
+        }
+
+        let (
+            pointer,
+            primary_pressed,
+            secondary_pressed,
+            middle_pressed,
+            primary_down,
+            secondary_down,
+            middle_down,
+            primary_released,
+            secondary_released,
+            shift,
+            space,
+            scroll,
+            zoom_delta,
+            escape,
+            delta,
+        ) = ctx.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                i.pointer.button_pressed(egui::PointerButton::Primary),
+                i.pointer.button_pressed(egui::PointerButton::Secondary),
+                i.pointer.button_pressed(egui::PointerButton::Middle),
+                i.pointer.button_down(egui::PointerButton::Primary),
+                i.pointer.button_down(egui::PointerButton::Secondary),
+                i.pointer.button_down(egui::PointerButton::Middle),
+                i.pointer.button_released(egui::PointerButton::Primary),
+                i.pointer.button_released(egui::PointerButton::Secondary),
+                i.modifiers.shift,
+                i.key_down(Key::Space),
+                i.smooth_scroll_delta,
+                i.zoom_delta(),
+                i.key_pressed(Key::Escape),
+                i.pointer.delta(),
+            )
+        });
+
+        self.pointer_image = pointer
+            .filter(|pos| canvas_rect.contains(*pos))
+            .map(|pos| self.screen_to_image(pos, origin));
+
+        let clamp_to_canvas = |pos: Pos2| {
+            pos2(
+                pos.x.clamp(canvas_rect.min.x, canvas_rect.max.x),
+                pos.y.clamp(canvas_rect.min.y, canvas_rect.max.y),
+            )
+        };
+
+        if let Some((button, tool)) = self.active.as_ref().map(|edit| (edit.button, edit.tool)) {
+            if escape {
+                self.cancel_active();
+                return;
+            }
+            let released = match button {
+                egui::PointerButton::Primary => primary_released,
+                egui::PointerButton::Secondary => secondary_released,
+                _ => false,
+            };
+            let down = match button {
+                egui::PointerButton::Primary => primary_down,
+                egui::PointerButton::Secondary => secondary_down,
+                _ => false,
+            };
+            if released || !down {
+                if let Some(pos) = pointer {
+                    self.update_active(self.screen_to_image(clamp_to_canvas(pos), origin), shift);
+                }
+                self.finish_active();
+            } else if let Some(pos) = pointer {
+                self.update_active(self.screen_to_image(clamp_to_canvas(pos), origin), shift);
+                if tool == Tool::Airbrush {
+                    ctx.request_repaint();
+                }
+            }
+            ctx.set_cursor_icon(CursorIcon::Crosshair);
+            return;
+        }
+
+        if self.pan_drag.is_none()
+            && response.hovered()
+            && (middle_pressed || (space && primary_pressed))
+        {
+            self.pan_drag = Some(PanDrag {
+                middle: middle_pressed,
+            });
+            self.auto_fit = false;
+        }
+        if let Some(drag) = &self.pan_drag {
+            let still_down = if drag.middle {
+                middle_down
+            } else {
+                primary_down
+            };
+            if still_down {
+                self.pan += delta;
+                ctx.set_cursor_icon(CursorIcon::Grabbing);
+                return;
+            }
+            self.pan_drag = None;
+        }
+
+        if response.hovered() {
+            if (zoom_delta - 1.0).abs() > 1e-4 {
+                if let Some(pos) = pointer {
+                    self.set_zoom_at(self.zoom * zoom_delta, pos, viewport);
+                }
+            } else if scroll != Vec2::ZERO {
+                self.pan += scroll;
+                self.auto_fit = false;
+            }
+        }
+
+        if response.hovered()
+            && let Some(pointer) = pointer
+            && canvas_rect.contains(pointer)
+            && !space
+        {
+            let image_pos = self.screen_to_image(pointer, origin);
+            if let Some(button) = if primary_pressed {
+                Some(egui::PointerButton::Primary)
+            } else if secondary_pressed {
+                Some(egui::PointerButton::Secondary)
+            } else {
+                None
+            } {
+                match self.tool {
+                    Tool::Picker => self.pick_color(image_pos, button),
+                    Tool::Fill => self.fill_at(image_pos, button),
+                    _ => self.begin_active(button, image_pos),
+                }
+            }
+
+            if self.tool == Tool::Picker && (primary_down || secondary_down) {
+                let button = if primary_down {
+                    egui::PointerButton::Primary
+                } else {
+                    egui::PointerButton::Secondary
+                };
+                self.pick_color(image_pos, button);
+            }
+
+            let cursor = if space {
+                CursorIcon::Grab
+            } else {
+                match self.tool {
+                    Tool::Picker | Tool::Fill => CursorIcon::PointingHand,
+                    _ => CursorIcon::Crosshair,
+                }
+            };
+            ctx.set_cursor_icon(cursor);
+        }
+    }
+
+    fn begin_active(&mut self, button: egui::PointerButton, pos: Pos2) {
+        let tool = self.tool;
+        let stroke_color = if tool == Tool::Eraser {
+            self.secondary
+        } else if button == egui::PointerButton::Primary {
+            self.primary
+        } else {
+            self.secondary
+        };
+        let (fill_color, _) = if button == egui::PointerButton::Primary {
+            (self.secondary, self.primary)
+        } else {
+            (self.primary, self.secondary)
+        };
+        let size = self.brush_size;
+        let before = self.doc.pixels().to_vec();
+        self.add_recent(stroke_color);
+
+        self.active = Some(ActiveEdit {
+            button,
+            tool,
+            color: stroke_color,
+            fill_color,
+            size,
+            before,
+            start: pos,
+            last: pos,
+            current: pos,
+        });
+
+        match tool {
+            Tool::Pencil | Tool::Brush | Tool::Eraser => {
+                self.paint_segment(pos, pos, tool, size, stroke_color);
+            }
+            Tool::Airbrush => self.spray_at(pos, size, stroke_color),
+            _ => {}
+        }
+    }
+
+    fn update_active(&mut self, pos: Pos2, shift: bool) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let tool = active.tool;
+        let start = active.start;
+        let last = active.last;
+        let size = active.size;
+        let color = active.color;
+
+        if tool.is_shape() {
+            let constrained = constrain_shape(start, pos, shift, tool);
+            if let Some(active) = &mut self.active {
+                active.current = constrained;
+            }
+            return;
+        }
+
+        if tool == Tool::Airbrush {
+            if last.distance(pos) > 0.5 {
+                let midpoint = pos2((last.x + pos.x) * 0.5, (last.y + pos.y) * 0.5);
+                self.spray_at(midpoint, size, color);
+            }
+            self.spray_at(pos, size, color);
+        } else if last.distance(pos) > 0.001 {
+            self.paint_segment(last, pos, tool, size, color);
+        }
+
+        if let Some(active) = &mut self.active {
+            active.last = pos;
+            active.current = pos;
+        }
+    }
+
+    fn paint_segment(&mut self, from: Pos2, to: Pos2, tool: Tool, size: f32, color: Color32) {
+        let brush = match tool {
+            Tool::Pencil => Brush::PENCIL,
+            Tool::Eraser => Brush::round(size, 0.88),
+            Tool::Brush => Brush::round(size, 0.45),
+            _ => Brush::round(size, 1.0),
+        };
+        paint::stroke_segment(&mut self.doc, from, to, brush, color);
+    }
+
+    fn spray_at(&mut self, center: Pos2, size: f32, color: Color32) {
+        let radius = (size * 0.5).max(1.0);
+        let dots = ((size * 1.4) as usize).max(4);
+        paint::spray(&mut self.doc, center, radius, dots, color, &mut self.rng);
+    }
+
+    fn finish_active(&mut self) {
+        let Some(edit) = self.active.take() else {
+            return;
+        };
+        if edit.tool.is_shape() {
+            let rect = RectI::from_bounds(
+                edit.start.x.min(edit.current.x),
+                edit.start.y.min(edit.current.y),
+                edit.start.x.max(edit.current.x),
+                edit.start.y.max(edit.current.y),
+            );
+            match edit.tool {
+                Tool::Line => {
+                    paint::line(
+                        &mut self.doc,
+                        edit.start,
+                        edit.current,
+                        edit.size,
+                        edit.color,
+                    );
+                }
+                Tool::Rectangle => {
+                    paint::rectangle(
+                        &mut self.doc,
+                        rect,
+                        edit.size,
+                        self.fill_shapes.then_some(edit.fill_color),
+                        edit.color,
+                    );
+                }
+                Tool::Ellipse => {
+                    paint::ellipse(
+                        &mut self.doc,
+                        rect,
+                        edit.size,
+                        self.fill_shapes.then_some(edit.fill_color),
+                        edit.color,
+                    );
+                }
+                _ => {}
+            }
+        }
+        if self.history.record(&mut self.doc, &edit.before) {
+            self.dirty = true;
+        }
+    }
+
+    fn cancel_active(&mut self) {
+        if let Some(edit) = self.active.take() {
+            let bounds = self.doc.bounds();
+            self.doc.replace_region(bounds, &edit.before);
+        }
+    }
+
+    fn pick_color(&mut self, pos: Pos2, button: egui::PointerButton) {
+        let x = pos.x.floor() as i32;
+        let y = pos.y.floor() as i32;
+        if !self.doc.bounds().contains(x, y) {
+            return;
+        }
+        let color = self.doc.pixel(x, y);
+        if button == egui::PointerButton::Primary {
+            self.primary = color;
+        } else {
+            self.secondary = color;
+        }
+        self.add_recent(color);
+    }
+
+    fn fill_at(&mut self, pos: Pos2, button: egui::PointerButton) {
+        let color = if button == egui::PointerButton::Primary {
+            self.primary
+        } else {
+            self.secondary
+        };
+        let x = pos.x.floor() as i32;
+        let y = pos.y.floor() as i32;
+        let before = self.doc.pixels().to_vec();
+        if paint::flood_fill(&mut self.doc, x, y, color, self.tolerance).is_some() {
+            self.add_recent(color);
+            if self.history.record(&mut self.doc, &before) {
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn paint_pixel_grid(
+        &self,
+        painter: &egui::Painter,
+        canvas_rect: Rect,
+        viewport: Rect,
+        origin: Pos2,
+    ) {
+        let clip = canvas_rect.intersect(viewport);
+        if clip.width() <= 0.0 || clip.height() <= 0.0 {
+            return;
+        }
+        let grid_color = {
+            let border = theme::border(painter.ctx());
+            Color32::from_rgba_unmultiplied(border.r(), border.g(), border.b(), 70)
+        };
+        let stroke = Stroke::new(1.0, grid_color);
+        let x0 = ((clip.min.x - origin.x) / self.zoom).floor().max(0.0) as i32;
+        let x1 = (((clip.max.x - origin.x) / self.zoom).ceil() as i32).min(self.doc.width() as i32);
+        let y0 = ((clip.min.y - origin.y) / self.zoom).floor().max(0.0) as i32;
+        let y1 =
+            (((clip.max.y - origin.y) / self.zoom).ceil() as i32).min(self.doc.height() as i32);
+        for x in x0..=x1 {
+            let sx = origin.x + x as f32 * self.zoom;
+            painter.line_segment([pos2(sx, clip.min.y), pos2(sx, clip.max.y)], stroke);
+        }
+        for y in y0..=y1 {
+            let sy = origin.y + y as f32 * self.zoom;
+            painter.line_segment([pos2(clip.min.x, sy), pos2(clip.max.x, sy)], stroke);
+        }
+    }
+
+    fn paint_shape_preview(
+        &self,
+        painter: &egui::Painter,
+        ctx: &egui::Context,
+        canvas_rect: Rect,
+        viewport: Rect,
+        origin: Pos2,
+    ) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        if !active.tool.is_shape() || !ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let painter = painter.with_clip_rect(canvas_rect.intersect(viewport));
+        let to_screen = |p: Pos2| origin + p.to_vec2() * self.zoom;
+        let a = to_screen(active.start);
+        let b = to_screen(active.current);
+        let width = (active.size * self.zoom).max(1.0);
+        let fill = Color32::from_rgba_unmultiplied(
+            active.fill_color.r(),
+            active.fill_color.g(),
+            active.fill_color.b(),
+            150,
+        );
+        match active.tool {
+            Tool::Line => {
+                painter.line_segment([a, b], Stroke::new(width, active.color));
+                painter.circle_filled(a, (width * 0.5).max(1.0), active.color);
+                painter.circle_filled(b, (width * 0.5).max(1.0), active.color);
+            }
+            Tool::Rectangle => {
+                let rect = Rect::from_two_pos(a, b);
+                if self.fill_shapes {
+                    painter.rect_filled(rect, CornerRadius::ZERO, fill);
+                }
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::ZERO,
+                    Stroke::new(width, active.color),
+                    StrokeKind::Inside,
+                );
+            }
+            Tool::Ellipse => {
+                let rect = Rect::from_two_pos(a, b);
+                let center = rect.center();
+                let radius = rect.size() * 0.5;
+                if self.fill_shapes {
+                    painter.add(Shape::ellipse_filled(center, radius, fill));
+                }
+                painter.add(Shape::ellipse_stroke(
+                    center,
+                    radius,
+                    Stroke::new(width, active.color),
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    fn paint_brush_cursor(&self, painter: &egui::Painter, ctx: &egui::Context, canvas_rect: Rect) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|edit| edit.tool.is_shape())
+        {
+            return;
+        }
+        if !matches!(
+            self.tool,
+            Tool::Pencil | Tool::Brush | Tool::Eraser | Tool::Airbrush
+        ) {
+            return;
+        }
+        let Some(pointer) = ctx.input(|i| i.pointer.latest_pos()) else {
+            return;
+        };
+        if !canvas_rect.contains(pointer) || self.pan_drag.is_some() {
+            return;
+        }
+        let size = if self.tool == Tool::Pencil {
+            1.0
+        } else {
+            self.brush_size
+        };
+        let radius = (size * 0.5 * self.zoom).max(2.5);
+        painter.circle_stroke(
+            pointer,
+            radius + 1.0,
+            Stroke::new(1.0, Color32::from_white_alpha(150)),
+        );
+        painter.circle_stroke(
+            pointer,
+            radius,
+            Stroke::new(1.4, Color32::from_black_alpha(150)),
+        );
+        if self.tool == Tool::Eraser {
+            painter.circle_stroke(
+                pointer,
+                radius - 1.5,
+                Stroke::new(1.0, Color32::from_white_alpha(200)),
+            );
+        }
+    }
+
+    fn show_dialogs(&mut self, ctx: &egui::Context) {
+        if self.alert.is_some() {
+            self.show_alert(ctx);
+            return;
+        }
+        if self.pending_confirm.is_some() {
+            self.show_unsaved(ctx);
+            return;
+        }
+        if self.new_dialog.is_some() {
+            self.show_new_canvas(ctx);
+            return;
+        }
+        if self.show_shortcuts {
+            self.show_shortcut_dialog(ctx);
+            return;
+        }
+        if self.show_about {
+            self.show_about_dialog(ctx);
+        }
+    }
+
+    fn show_alert(&mut self, ctx: &egui::Context) {
+        let Some(alert) = self.alert.clone() else {
+            return;
+        };
+        let mut close = false;
+        let response = egui::Modal::new(stable_id("alert_modal"))
+            .frame(modal_frame(ctx))
+            .backdrop_color(Color32::from_black_alpha(110))
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.heading(&alert.title);
+                ui.add_space(6.0);
+                ui.label(&alert.message);
+                ui.add_space(14.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("OK").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close
+            || response.backdrop_response.clicked()
+            || ctx.input(|i| i.key_pressed(Key::Escape))
+        {
+            self.alert = None;
+        }
+    }
+
+    fn show_unsaved(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_confirm.clone() else {
+            return;
+        };
+        let message = match &pending {
+            PendingAction::Quit => "Save your changes before quitting?",
+            PendingAction::Open | PendingAction::OpenPath(_) => {
+                "Save your changes before opening another image?"
+            }
+            PendingAction::New => "Save your changes before starting a new canvas?",
+        };
+        let mut choice = None;
+        let response = egui::Modal::new(stable_id("unsaved_modal"))
+            .frame(modal_frame(ctx))
+            .backdrop_color(Color32::from_black_alpha(110))
+            .show(ctx, |ui| {
+                ui.set_width(430.0);
+                ui.heading("Unsaved changes");
+                ui.add_space(6.0);
+                ui.label(message);
+                ui.label(
+                    RichText::new(self.display_name())
+                        .strong()
+                        .color(theme::accent(ui.ctx())),
+                );
+                ui.add_space(14.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Save…").clicked() {
+                        choice = Some(1);
+                    }
+                    if ui.button("Discard").clicked() {
+                        choice = Some(2);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(3);
+                    }
+                });
+            });
+        if response.backdrop_response.clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            choice = Some(3);
+        }
+
+        match choice {
+            Some(1) => {
+                if self.save(ctx, false) {
+                    let pending = self.pending_confirm.take().unwrap();
+                    self.perform_action(pending, ctx);
+                }
+            }
+            Some(2) => {
+                let pending = self.pending_confirm.take().unwrap();
+                self.perform_action(pending, ctx);
+            }
+            Some(3) => self.pending_confirm = None,
+            _ => {}
+        }
+    }
+
+    fn show_new_canvas(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.new_dialog.take() else {
+            return;
+        };
+        let mut create = false;
+        let mut cancel = false;
+        let response = egui::Modal::new(stable_id("new_canvas_modal"))
+            .frame(modal_frame(ctx))
+            .backdrop_color(Color32::from_black_alpha(110))
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.heading("New canvas");
+                ui.add_space(8.0);
+
+                ui.horizontal(|ui| {
+                    let width_label = ui.label("Width");
+                    ui.add(
+                        egui::DragValue::new(&mut dialog.width)
+                            .range(1..=MAX_DIMENSION as u32)
+                            .speed(8.0)
+                            .suffix(" px"),
+                    )
+                    .labelled_by(width_label.id);
+                    ui.add_space(10.0);
+                    let height_label = ui.label("Height");
+                    ui.add(
+                        egui::DragValue::new(&mut dialog.height)
+                            .range(1..=MAX_DIMENSION as u32)
+                            .speed(8.0)
+                            .suffix(" px"),
+                    )
+                    .labelled_by(height_label.id);
+                    ui.add_space(8.0);
+                    if ui.button("Swap").clicked() {
+                        std::mem::swap(&mut dialog.width, &mut dialog.height);
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Presets")
+                        .size(11.5)
+                        .color(theme::muted(ui.ctx())),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for (width, height, label) in [
+                        (1280, 800, "1280 x 800"),
+                        (1920, 1080, "1920 x 1080"),
+                        (1024, 1024, "1024 x 1024"),
+                        (2480, 3508, "A4 portrait"),
+                    ] {
+                        if ui.button(label).clicked() {
+                            dialog.width = width;
+                            dialog.height = height;
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Paper")
+                        .size(11.5)
+                        .color(theme::muted(ui.ctx())),
+                );
+                ui.horizontal(|ui| {
+                    for (name, color) in [
+                        ("White", Color32::WHITE),
+                        ("Cream", Color32::from_rgb(248, 243, 232)),
+                        ("Sky", Color32::from_rgb(226, 239, 247)),
+                        ("Charcoal", Color32::from_rgb(45, 43, 40)),
+                    ] {
+                        let selected = dialog.background == color;
+                        if icons::color_swatch(ui, color, 26.0, selected, name).clicked() {
+                            dialog.background = color;
+                        }
+                    }
+                });
+
+                let pixels = dialog.width as u64 * dialog.height as u64;
+                let valid = dialog.width > 0
+                    && dialog.height > 0
+                    && pixels <= MAX_PIXELS as u64
+                    && dialog.width <= MAX_DIMENSION as u32
+                    && dialog.height <= MAX_DIMENSION as u32;
+                ui.add_space(6.0);
+                if valid {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} x {}  ·  {:.1} MP",
+                            dialog.width,
+                            dialog.height,
+                            pixels as f64 / 1_000_000.0
+                        ))
+                        .size(11.5)
+                        .color(theme::muted(ui.ctx())),
+                    );
+                } else {
+                    ui.colored_label(
+                        ctx.global_style().visuals.error_fg_color,
+                        format!("Too large: the limit is {} pixels.", MAX_PIXELS),
+                    );
+                }
+
+                ui.add_space(12.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add_enabled(valid, egui::Button::new("Create")).clicked() {
+                        create = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if response.backdrop_response.clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            cancel = true;
+        }
+
+        if create && dialog.width > 0 && dialog.height > 0 {
+            self.new_document(
+                dialog.width as usize,
+                dialog.height as usize,
+                dialog.background,
+            );
+        } else if !cancel {
+            self.new_dialog = Some(dialog);
+        }
+    }
+
+    fn show_shortcut_dialog(&mut self, ctx: &egui::Context) {
+        let mut close = false;
+        let undo = ctx.format_shortcut(&cmd(Key::Z));
+        let redo = ctx.format_shortcut(&cmd_shift(Key::Z));
+        let new = ctx.format_shortcut(&cmd(Key::N));
+        let open = ctx.format_shortcut(&cmd(Key::O));
+        let save = ctx.format_shortcut(&cmd(Key::S));
+        let save_as = ctx.format_shortcut(&cmd_shift(Key::S));
+        let zoom = ctx.format_shortcut(&cmd(Key::Equals));
+        let fit = ctx.format_shortcut(&cmd(Key::Num0));
+        let actual = ctx.format_shortcut(&cmd(Key::Num1));
+
+        let tools = [
+            ("Pencil", "P"),
+            ("Brush", "B"),
+            ("Eraser", "E"),
+            ("Line", "L"),
+            ("Rectangle", "R"),
+            ("Ellipse", "O"),
+            ("Fill", "F"),
+            ("Eyedropper", "I"),
+            ("Airbrush", "A"),
+        ];
+        let colors = [
+            ("Swap primary / secondary", "X"),
+            ("Default black and white", "D"),
+            ("Brush size", "[ and ]"),
+        ];
+        let editing = [
+            ("Undo", undo.as_str()),
+            ("Redo", redo.as_str()),
+            ("Clear canvas", "Delete"),
+        ];
+        let file = [
+            ("New", new.as_str()),
+            ("Open", open.as_str()),
+            ("Save", save.as_str()),
+            ("Save as", save_as.as_str()),
+        ];
+        let view = [
+            ("Zoom in / out", zoom.as_str()),
+            ("Fit to window", fit.as_str()),
+            ("Actual size", actual.as_str()),
+            ("Pan", "Space + drag"),
+            ("Pixel grid", "G"),
+        ];
+
+        let response = egui::Modal::new(stable_id("shortcuts_modal"))
+            .frame(modal_frame(ctx))
+            .backdrop_color(Color32::from_black_alpha(110))
+            .show(ctx, |ui| {
+                ui.set_width(600.0);
+                ui.heading("Keyboard shortcuts");
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("On macOS, use Command wherever Ctrl is shown.")
+                        .size(11.5)
+                        .color(theme::muted(ui.ctx())),
+                );
+                ui.add_space(12.0);
+                enum ShortcutLine<'a> {
+                    Heading(&'a str),
+                    Item(&'a str, &'a str),
+                }
+                let mut left = vec![ShortcutLine::Heading("TOOLS")];
+                left.extend(
+                    tools
+                        .iter()
+                        .map(|(name, key)| ShortcutLine::Item(name, key)),
+                );
+                left.push(ShortcutLine::Heading("COLORS"));
+                left.extend(
+                    colors
+                        .iter()
+                        .map(|(name, key)| ShortcutLine::Item(name, key)),
+                );
+
+                let mut right = vec![ShortcutLine::Heading("EDITING")];
+                right.extend(
+                    editing
+                        .iter()
+                        .map(|(name, key)| ShortcutLine::Item(name, key)),
+                );
+                right.push(ShortcutLine::Heading("FILE"));
+                right.extend(file.iter().map(|(name, key)| ShortcutLine::Item(name, key)));
+                right.push(ShortcutLine::Heading("VIEW"));
+                right.extend(view.iter().map(|(name, key)| ShortcutLine::Item(name, key)));
+
+                let line_in_grid = |ui: &mut Ui, line: Option<&ShortcutLine<'_>>| match line {
+                    Some(ShortcutLine::Heading(title)) => {
+                        ui.label(
+                            RichText::new(*title)
+                                .strong()
+                                .size(10.5)
+                                .color(theme::accent(ui.ctx())),
+                        );
+                        ui.label("");
+                    }
+                    Some(ShortcutLine::Item(name, key)) => {
+                        ui.label(*name);
+                        ui.label(
+                            RichText::new(*key)
+                                .monospace()
+                                .size(11.5)
+                                .color(theme::muted(ui.ctx())),
+                        );
+                    }
+                    None => {
+                        ui.label("");
+                        ui.label("");
+                    }
+                };
+
+                egui::Grid::new("shortcut_grid")
+                    .num_columns(5)
+                    .spacing(vec2(12.0, 4.0))
+                    .show(ui, |ui| {
+                        for row in 0..left.len().max(right.len()) {
+                            line_in_grid(ui, left.get(row));
+                            ui.allocate_exact_size(vec2(28.0, 1.0), Sense::hover());
+                            line_in_grid(ui, right.get(row));
+                            ui.end_row();
+                        }
+                    });
+
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close
+            || response.backdrop_response.clicked()
+            || ctx.input(|i| i.key_pressed(Key::Escape))
+        {
+            self.show_shortcuts = false;
+        }
+    }
+
+    fn show_about_dialog(&mut self, ctx: &egui::Context) {
+        let mut close = false;
+        let response = egui::Modal::new(stable_id("about_modal"))
+            .frame(modal_frame(ctx))
+            .backdrop_color(Color32::from_black_alpha(110))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
+                    icons::logo(ui.painter(), rect);
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.heading("Rad Paint");
+                        ui.label(
+                            RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                                .size(11.5)
+                                .color(theme::muted(ui.ctx())),
+                        );
+                    });
+                });
+                ui.add_space(10.0);
+                ui.label("A fast, friendly paint program for Windows, macOS and Linux.");
+                ui.add_space(6.0);
+                for line in [
+                    "Soft and crisp brushes, shapes, flood fill and airbrush",
+                    "Region-based undo, bounded by memory",
+                    "PNG, JPEG, GIF, BMP and WebP import; PNG export",
+                    "Zoom from 2% to 1200%, with a pixel grid up close",
+                ] {
+                    ui.label(format!("• {line}"));
+                }
+                ui.add_space(10.0);
+                ui.hyperlink_to("Built with egui", "https://github.com/emilk/egui");
+                ui.label(
+                    RichText::new("MIT licensed. Paint happy.")
+                        .size(11.5)
+                        .color(theme::muted(ui.ctx())),
+                );
+                ui.add_space(12.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close
+            || response.backdrop_response.clicked()
+            || ctx.input(|i| i.key_pressed(Key::Escape))
+        {
+            self.show_about = false;
+        }
+    }
+
+    fn show_toast(&mut self, ctx: &egui::Context) {
+        let Some(toast) = &self.toast else {
+            return;
+        };
+        if toast.at.elapsed() > TOAST_TIME {
+            self.toast = None;
+            return;
+        }
+        egui::Area::new(stable_id("toast_area"))
+            .anchor(Align2::RIGHT_BOTTOM, vec2(-18.0, -42.0))
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(ctx.global_style().visuals.panel_fill)
+                    .stroke(Stroke::new(1.0, theme::accent(ctx)))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 7))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 0,
+                        color: Color32::from_black_alpha(60),
+                    })
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(&toast.text)
+                                .size(12.5)
+                                .color(ctx.global_style().visuals.text_color()),
+                        );
+                    });
+            });
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    fn save(&mut self, ctx: &egui::Context, save_as: bool) -> bool {
+        let path = if !save_as && self.file_path.is_some() {
+            self.file_path.clone().unwrap()
+        } else {
+            let Some(path) = pick_save_file(self.file_path.as_deref()) else {
+                return false;
+            };
+            path
+        };
+        let path = normalize_png_path(path);
+        match self.doc.save_png(&path) {
+            Ok(()) => {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "image.png".to_owned());
+                self.file_path = Some(path);
+                self.dirty = false;
+                self.sync_title(ctx);
+                self.toast(format!("Saved {name}"));
+                true
+            }
+            Err(error) => {
+                self.alert = Some(Alert {
+                    title: "Could not save image".to_owned(),
+                    message: error.to_string(),
+                });
+                false
+            }
+        }
+    }
+
+    fn load_path(&mut self, path: &Path) -> bool {
+        match Document::open(path) {
+            Ok(doc) => {
+                self.doc = doc;
+                self.history.clear();
+                self.texture = None;
+                self.texture_size = [0, 0];
+                self.active = None;
+                self.pan_drag = None;
+                self.pointer_image = None;
+                self.zoom = 1.0;
+                self.pan = Vec2::ZERO;
+                self.fit_pending = true;
+                self.auto_fit = true;
+                self.file_path = Some(path.to_path_buf());
+                self.dirty = false;
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "image".to_owned());
+                self.toast(format!("Opened {name}"));
+                true
+            }
+            Err(error) => {
+                self.alert = Some(Alert {
+                    title: "Could not open image".to_owned(),
+                    message: error.to_string(),
+                });
+                false
+            }
+        }
+    }
+
+    fn new_document(&mut self, width: usize, height: usize, background: Color32) {
+        self.doc = Document::new(width, height, background);
+        self.history.clear();
+        self.texture = None;
+        self.texture_size = [0, 0];
+        self.active = None;
+        self.pan_drag = None;
+        self.pointer_image = None;
+        self.file_path = None;
+        self.dirty = false;
+        self.zoom = 1.0;
+        self.pan = Vec2::ZERO;
+        self.fit_pending = true;
+        self.auto_fit = true;
+        self.toast(format!("New {width} × {height} canvas"));
+    }
+}
+
+fn modal_frame(ctx: &egui::Context) -> Frame {
+    Frame::window(&ctx.global_style())
+        .inner_margin(Margin::symmetric(20, 16))
+        .stroke(Stroke::new(1.0, theme::border(ctx)))
+}
+
+fn menu_entry(ui: &mut Ui, label: &str, shortcut: Option<KeyboardShortcut>, enabled: bool) -> bool {
+    let mut button = egui::Button::new(label);
+    if let Some(shortcut) = shortcut {
+        button = button.shortcut_text(ui.ctx().format_shortcut(&shortcut));
+    }
+    ui.add_enabled(enabled, button).clicked()
+}
+
+#[allow(deprecated)]
+fn stable_id(name: &str) -> Id {
+    Id::new(name)
+}
+
+fn cmd(key: Key) -> KeyboardShortcut {
+    KeyboardShortcut::new(Modifiers::COMMAND, key)
+}
+
+fn cmd_shift(key: Key) -> KeyboardShortcut {
+    KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key)
+}
+
+struct KeyShortcut;
+
+impl KeyShortcut {
+    const DELETE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Delete);
+    const SWAP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::X);
+    const DEFAULT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::D);
+    const HELP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
+}
+
+fn constrain_shape(start: Pos2, end: Pos2, shift: bool, tool: Tool) -> Pos2 {
+    if !shift {
+        return end;
+    }
+    match tool {
+        Tool::Line => {
+            let delta = end - start;
+            let length = delta.length();
+            if length < 0.01 {
+                return end;
+            }
+            let step = std::f32::consts::FRAC_PI_4;
+            let angle = (delta.y.atan2(delta.x) / step).round() * step;
+            start + vec2(angle.cos(), angle.sin()) * length
+        }
+        Tool::Rectangle | Tool::Ellipse => {
+            let dx = end.x - start.x;
+            let dy = end.y - start.y;
+            let side = dx.abs().max(dy.abs());
+            let sx = if dx < 0.0 { -1.0 } else { 1.0 };
+            let sy = if dy < 0.0 { -1.0 } else { 1.0 };
+            pos2(start.x + side * sx, start.y + side * sy)
+        }
+        _ => end,
+    }
+}
+
+fn color_from_hex(hex: u32) -> Color32 {
+    Color32::from_rgb(
+        ((hex >> 16) & 0xff) as u8,
+        ((hex >> 8) & 0xff) as u8,
+        (hex & 0xff) as u8,
+    )
+}
+
+fn normalize_png_path(path: PathBuf) -> PathBuf {
+    match path.extension() {
+        Some(extension) if extension.eq_ignore_ascii_case("png") => path,
+        _ => path.with_extension("png"),
+    }
+}
+
+fn pick_open_file() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Open image")
+        .add_filter("Images", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])
+        .pick_file()
+}
+
+fn pick_save_file(current: Option<&Path>) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Save image")
+        .add_filter("PNG image", &["png"]);
+    if let Some(path) = current {
+        if let Some(parent) = path.parent() {
+            dialog = dialog.set_directory(parent);
+        }
+        if let Some(name) = path.file_name() {
+            dialog = dialog.set_file_name(name.to_string_lossy());
+        }
+    } else {
+        dialog = dialog.set_file_name("untitled.png");
+    }
+    dialog.save_file()
+}
+
+/// A 64×64 window icon: a warm rounded tile with a white brush stroke.
+pub fn app_icon() -> egui::IconData {
+    const SIZE: u32 = 64;
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    let accent = [255u8, 12, 99];
+    let ink = [255u8, 255, 255];
+    let yellow = [255u8, 214, 92];
+    let radius = 0.20f32;
+    let stroke_width = 0.055f32;
+    let path = [(0.18, 0.72), (0.36, 0.42), (0.56, 0.55), (0.80, 0.22)];
+
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let fx = (x as f32 + 0.5) / SIZE as f32;
+            let fy = (y as f32 + 0.5) / SIZE as f32;
+            let qx = (fx - 0.5).abs() - (0.5 - radius);
+            let qy = (fy - 0.5).abs() - (0.5 - radius);
+            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+            let signed = outside + qx.max(qy).min(0.0) - radius;
+            let edge = 1.0 / SIZE as f32;
+            let tile_alpha = ((-signed / edge) * 255.0).clamp(0.0, 255.0);
+
+            let mut rgb = accent.map(|c| c as f32);
+            let mut alpha = tile_alpha;
+
+            if tile_alpha > 0.0 {
+                let mut distance = f32::INFINITY;
+                for pair in path.windows(2) {
+                    distance = distance.min(distance_to_segment_2d(
+                        fx, fy, pair[0].0, pair[0].1, pair[1].0, pair[1].1,
+                    ));
+                }
+                let brush = ((stroke_width - distance) / (edge * 1.1)).clamp(0.0, 1.0);
+                if brush > 0.0 {
+                    for channel in 0..3 {
+                        rgb[channel] = rgb[channel] * (1.0 - brush) + ink[channel] as f32 * brush;
+                    }
+                }
+                for (cx, cy, radius) in [(0.79, 0.70, 0.075), (0.62, 0.80, 0.05)] {
+                    let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
+                    let coverage = ((radius - d) / edge).clamp(0.0, 1.0);
+                    if coverage > 0.0 {
+                        for channel in 0..3 {
+                            rgb[channel] =
+                                rgb[channel] * (1.0 - coverage) + yellow[channel] as f32 * coverage;
+                        }
+                    }
+                }
+            } else {
+                alpha = 0.0;
+            }
+
+            let index = ((y * SIZE + x) * 4) as usize;
+            rgba[index] = rgb[0].round().clamp(0.0, 255.0) as u8;
+            rgba[index + 1] = rgb[1].round().clamp(0.0, 255.0) as u8;
+            rgba[index + 2] = rgb[2].round().clamp(0.0, 255.0) as u8;
+            rgba[index + 3] = alpha.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    egui::IconData {
+        rgba,
+        width: SIZE,
+        height: SIZE,
+    }
+}
+
+fn distance_to_segment_2d(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let abx = bx - ax;
+    let aby = by - ay;
+    let length_sq = abx * abx + aby * aby;
+    let t = if length_sq <= f32::EPSILON {
+        0.0
+    } else {
+        (((px - ax) * abx + (py - ay) * aby) / length_sq).clamp(0.0, 1.0)
+    };
+    let dx = px - (ax + abx * t);
+    let dy = py - (ay + aby * t);
+    (dx * dx + dy * dy).sqrt()
+}
+
+impl eframe::App for PaintApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+/// Where the user's theme preference lives, following each platform's
+/// conventional per-user configuration directory.
+fn settings_file_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .map(|dir| dir.join("Rad Paint").join("settings.conf"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME").map(PathBuf::from).map(|home| {
+            home.join("Library")
+                .join("Application Support")
+                .join("Rad Paint")
+                .join("settings.conf")
+        })
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+            .map(|dir| dir.join("rad-paint").join("settings.conf"))
+    }
+}
+
+fn theme_from_settings(text: &str) -> Option<ThemeMode> {
+    text.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "theme")
+            .then(|| ThemeMode::from_key(value.trim()))
+            .flatten()
+    })
+}
+
+fn settings_text(mode: ThemeMode) -> String {
+    format!("theme={}\n", mode.key())
+}
+
+fn load_theme_from(path: &Path) -> Option<ThemeMode> {
+    let text = fs::read_to_string(path).ok()?;
+    theme_from_settings(&text)
+}
+
+fn load_theme_preference() -> Option<ThemeMode> {
+    load_theme_from(&settings_file_path()?)
+}
+
+fn save_theme_to(path: &Path, mode: ThemeMode) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, settings_text(mode))
+}
+
+fn save_theme_preference(mode: ThemeMode) -> std::io::Result<()> {
+    match settings_file_path() {
+        Some(path) => save_theme_to(&path, mode),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    macro_rules! pt {
+        ($x:expr, $y:expr) => {
+            pos2($x as f32, $y as f32)
+        };
+    }
+
+    fn harness_sized(size: Vec2) -> Harness<'static, PaintApp> {
+        Harness::builder()
+            .with_size(size)
+            .with_max_steps(16)
+            .build_ui_state(|ui, app| app.show(ui), PaintApp::blank())
+    }
+
+    fn harness() -> Harness<'static, PaintApp> {
+        harness_sized(vec2(1280.0, 880.0))
+    }
+
+    fn pointer_drag(h: &mut Harness<'_, PaintApp>, from: Pos2, to: Pos2) {
+        h.event(Event::PointerMoved(from));
+        h.step();
+        h.event(Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+        h.event(Event::PointerMoved(to));
+        h.step();
+        h.event(Event::PointerButton {
+            pos: to,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+
+    #[test]
+    fn theme_preference_round_trips_through_a_settings_file() {
+        let dir =
+            std::env::temp_dir().join(format!("rad-paint-settings-test-{}", std::process::id()));
+        let path = dir.join("settings.conf");
+        let _ = fs::remove_dir_all(&dir);
+
+        // No file yet: the fallback is the light theme.
+        assert_eq!(load_theme_from(&path), None);
+        for mode in [ThemeMode::Dark, ThemeMode::System, ThemeMode::Light] {
+            save_theme_to(&path, mode).unwrap();
+            assert_eq!(load_theme_from(&path), Some(mode));
+            assert_eq!(theme_from_settings(&settings_text(mode)), Some(mode));
+        }
+
+        fs::write(&path, "# user settings\ntheme=neon\n").unwrap();
+        assert_eq!(load_theme_from(&path), None);
+        fs::write(&path, "other=value\ntheme=dark\n").unwrap();
+        assert_eq!(load_theme_from(&path), Some(ThemeMode::Dark));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blank_ui_snapshot() {
+        let mut h = harness();
+        h.run();
+        h.snapshot("blank");
+    }
+
+    #[test]
+    fn clicking_tools_and_colors_updates_state() {
+        let mut h = harness();
+        h.run();
+        h.get_by_label_contains("Pencil").click();
+        h.run();
+        assert_eq!(h.state().tool, Tool::Pencil);
+
+        let red = h.get_by_role_and_label(egui::accesskit::Role::Button, "Red");
+        red.click();
+        h.run();
+        assert_eq!(h.state().primary, color_from_hex(0xD6452E));
+    }
+
+    #[test]
+    fn painting_and_undoing_through_the_canvas() {
+        let mut h = harness();
+        h.run();
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let from = canvas.center() - vec2(150.0, 35.0);
+        let to = canvas.center() + vec2(150.0, 35.0);
+        pointer_drag(&mut h, from, to);
+        h.run();
+
+        assert!(
+            h.state().history.can_undo(),
+            "the stroke should be in history"
+        );
+        let x = h.state().doc.width() as i32 / 2;
+        let y = h.state().doc.height() as i32 / 2;
+        assert_ne!(h.state().doc.pixel(x, y), Color32::WHITE);
+        let painted = h
+            .state()
+            .doc
+            .pixels()
+            .iter()
+            .filter(|p| **p != Color32::WHITE)
+            .count();
+        assert!(painted > 100, "only {painted} pixels were painted");
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(h.state().doc.pixel(x, y), Color32::WHITE);
+        assert!(h.state().history.can_redo());
+    }
+
+    #[test]
+    fn painted_gallery_snapshot() {
+        let mut h = harness();
+        h.run();
+        demo_art(h.state_mut());
+        h.run();
+        h.snapshot("main");
+    }
+
+    #[test]
+    fn shortcuts_dialog_snapshot() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().show_shortcuts = true;
+        h.step();
+        h.step();
+        h.snapshot("shortcuts");
+    }
+
+    #[test]
+    fn new_canvas_dialog_snapshot() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().new_dialog = Some(NewCanvas::default());
+        h.step();
+        h.step();
+        h.snapshot("new_canvas");
+    }
+
+    #[test]
+    fn about_dialog_snapshot() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().show_about = true;
+        h.step();
+        h.step();
+        h.snapshot("about");
+    }
+
+    fn pointer_click(h: &mut Harness<'_, PaintApp>, pos: Pos2) {
+        h.event(Event::PointerMoved(pos));
+        h.step();
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+
+    #[test]
+    fn rectangle_fill_and_flood_fill_work_end_to_end() {
+        let mut h = harness();
+        h.run();
+        {
+            let app = h.state_mut();
+            app.tool = Tool::Rectangle;
+            app.fill_shapes = true;
+            app.brush_size = 6.0;
+            app.primary = Color32::BLACK;
+            app.secondary = Color32::from_rgb(210, 40, 40);
+        }
+        let canvas = h.state().last_canvas_rect.expect("canvas laid out");
+        let from = canvas.center() - vec2(140.0, 90.0);
+        let to = canvas.center() + vec2(140.0, 90.0);
+        pointer_drag(&mut h, from, to);
+        h.run();
+
+        let start = {
+            let app = h.state();
+            let origin = app.canvas_origin(canvas);
+            app.screen_to_image(from, origin)
+        };
+        let app = h.state();
+        let center = (app.doc.width() as i32 / 2, app.doc.height() as i32 / 2);
+        assert_eq!(
+            app.doc.pixel(center.0, center.1),
+            Color32::from_rgb(210, 40, 40)
+        );
+        let edge_x = start.x.floor() as i32 + 40;
+        let edge_y = start.y.floor() as i32 + 3;
+        assert_eq!(app.doc.pixel(edge_x, edge_y), Color32::BLACK);
+        assert!(app.history.can_undo());
+
+        {
+            let app = h.state_mut();
+            app.tool = Tool::Fill;
+            app.primary = Color32::from_rgb(40, 80, 210);
+            app.tolerance = 0;
+        }
+        let canvas = h.state().last_canvas_rect.unwrap();
+        pointer_click(&mut h, canvas.center());
+        h.run();
+        assert_eq!(
+            h.state().doc.pixel(center.0, center.1),
+            Color32::from_rgb(40, 80, 210)
+        );
+        assert_eq!(h.state().history.undo_len(), 2);
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(
+            h.state().doc.pixel(center.0, center.1),
+            Color32::from_rgb(210, 40, 40)
+        );
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(h.state().doc.pixel(center.0, center.1), Color32::WHITE);
+    }
+
+    #[test]
+    fn zoom_shortcuts_change_scale() {
+        let mut h = harness();
+        h.run();
+        let fit_zoom = h.state().zoom;
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Equals);
+        h.run();
+        assert!(h.state().zoom > fit_zoom, "zoom did not increase");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
+        h.run();
+        assert!((h.state().zoom - 1.0).abs() < 1e-4, "actual size failed");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Num0);
+        h.run();
+        assert!((h.state().zoom - fit_zoom).abs() < 1e-3, "fit failed");
+    }
+
+    #[test]
+    fn new_canvas_dialog_creates_a_document() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().new_dialog = Some(NewCanvas {
+            width: 640,
+            height: 480,
+            background: Color32::WHITE,
+        });
+        h.step();
+        h.step();
+        h.get_by_label("Create").click();
+        h.step();
+        h.step();
+        assert_eq!(h.state().doc.size(), (640, 480));
+        assert!(h.state().new_dialog.is_none());
+        assert!(
+            (h.state().zoom - 1.0).abs() < 0.01,
+            "new document should fit after this frame"
+        );
+    }
+
+    #[test]
+    fn compact_window_snapshot() {
+        let mut h = harness_sized(vec2(900.0, 620.0));
+        h.run();
+        h.snapshot("compact");
+    }
+
+    #[test]
+    fn dark_theme_snapshot() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().theme_mode = ThemeMode::Dark;
+        h.step();
+        h.step();
+        h.snapshot("dark");
+    }
+
+    fn demo_art(app: &mut PaintApp) {
+        let cream = Color32::from_rgb(247, 241, 229);
+        let cloud = Color32::from_rgb(253, 248, 238);
+        let sun = Color32::from_rgb(242, 193, 78);
+        let sun_edge = Color32::from_rgb(219, 137, 55);
+        let sage = Color32::from_rgb(184, 196, 167);
+        let deep_sage = Color32::from_rgb(113, 143, 116);
+        let lake = Color32::from_rgb(111, 163, 184);
+        let lake_edge = Color32::from_rgb(69, 118, 139);
+        let lake_light = Color32::from_rgb(159, 197, 210);
+        let fore = Color32::from_rgb(87, 121, 91);
+        let path = Color32::from_rgb(232, 220, 196);
+        let path_edge = Color32::from_rgb(203, 188, 159);
+        let trunk = Color32::from_rgb(72, 53, 38);
+        let pink = Color32::from_rgb(235, 150, 169);
+        let light_pink = Color32::from_rgb(248, 201, 211);
+        let ink = Color32::from_rgb(39, 35, 31);
+        let coral = Color32::from_rgb(255, 12, 99);
+
+        app.doc = Document::new(1280, 800, cream);
+        let doc = &mut app.doc;
+
+        // Slow morning clouds, with a soft underside.
+        let cloud_shadow = Color32::from_rgb(239, 231, 216);
+        paint::ellipse(
+            doc,
+            RectI::new(76, 116, 330, 174),
+            0.5,
+            Some(cloud_shadow),
+            cloud_shadow,
+        );
+        paint::ellipse(doc, RectI::new(70, 104, 318, 160), 0.5, Some(cloud), cloud);
+        paint::ellipse(doc, RectI::new(132, 80, 238, 128), 0.5, Some(cloud), cloud);
+        paint::ellipse(doc, RectI::new(238, 88, 334, 140), 0.5, Some(cloud), cloud);
+        paint::ellipse(
+            doc,
+            RectI::new(506, 138, 704, 184),
+            0.5,
+            Some(cloud_shadow),
+            cloud_shadow,
+        );
+        paint::ellipse(doc, RectI::new(500, 126, 696, 172), 0.5, Some(cloud), cloud);
+        paint::ellipse(doc, RectI::new(556, 104, 646, 148), 0.5, Some(cloud), cloud);
+
+        // Sun.
+        paint::ellipse(
+            doc,
+            RectI::new(850, 92, 1090, 332),
+            4.0,
+            Some(sun),
+            sun_edge,
+        );
+
+        // Layered hills and a lake.
+        paint::ellipse(doc, RectI::new(250, 350, 1620, 1040), 2.0, Some(sage), sage);
+        paint::ellipse(
+            doc,
+            RectI::new(-340, 455, 900, 1130),
+            2.0,
+            Some(deep_sage),
+            deep_sage,
+        );
+        paint::ellipse(
+            doc,
+            RectI::new(640, 534, 1800, 1030),
+            3.0,
+            Some(lake),
+            lake_edge,
+        );
+        paint::ellipse(
+            doc,
+            RectI::new(-260, 690, 1060, 1320),
+            2.0,
+            Some(fore),
+            fore,
+        );
+
+        // Broken sunlight on the lake.
+        paint::spray(doc, pt!(946, 646), 74.0, 1100, sun, &mut Rng::new(7));
+        paint::spray(doc, pt!(936, 722), 38.0, 260, sun, &mut Rng::new(8));
+        let mut shimmer = Rng::new(21);
+        for index in 0..34 {
+            let y = 598.0 + index as f32 * 5.4;
+            let half = 2.0 + (index % 6) as f32 * 3.5;
+            let x = 942.0 + (shimmer.next_f32() - 0.5) * 76.0;
+            paint::line(doc, pt!(x - half, y), pt!(x + half, y), 1.5, lake_light);
+        }
+
+        // A smooth, tapering trail winding up to the tree.
+        let path_start = pt!(420, 830);
+        let path_control = pt!(700, 690);
+        let path_end = pt!(362, 588);
+        let point_on_path = |t: f32| -> Pos2 {
+            let u = 1.0 - t;
+            pt!(
+                path_start.x * u * u + path_control.x * 2.0 * u * t + path_end.x * t * t,
+                path_start.y * u * u + path_control.y * 2.0 * u * t + path_end.y * t * t
+            )
+        };
+        for (color, base, taper) in [(path_edge, 54.0, 20.0), (path, 42.0, 12.0)] {
+            for i in 0..32 {
+                let t0 = i as f32 / 32.0;
+                let t1 = (i + 1) as f32 / 32.0;
+                let width = (base * (1.0 - t0) + taper) * 0.5 + (base * (1.0 - t1) + taper) * 0.5;
+                paint::line(doc, point_on_path(t0), point_on_path(t1), width, color);
+            }
+        }
+
+        // Reeds at the lake's edge.
+        for index in 0..12 {
+            let x = 700.0 + index as f32 * 9.0;
+            let top = 720.0 - (index * 23 % 60) as f32;
+            paint::line(
+                doc,
+                pt!(x, 790.0),
+                pt!(x + (index as f32 % 3.0 - 1.0) * 7.0, top),
+                2.0,
+                Color32::from_rgb(56, 88, 61),
+            );
+        }
+
+        // Tree and branches.
+        paint::line(doc, pt!(250, 800), pt!(290, 420), 17.0, trunk);
+        paint::line(doc, pt!(278, 555), pt!(152, 418), 10.0, trunk);
+        paint::line(doc, pt!(284, 512), pt!(426, 382), 9.0, trunk);
+        paint::line(doc, pt!(285, 470), pt!(214, 342), 6.0, trunk);
+        paint::line(doc, pt!(288, 456), pt!(346, 338), 5.0, trunk);
+        paint::line(doc, pt!(278, 600), pt!(330, 540), 5.0, trunk);
+
+        // Soft blossom canopy: a base of overlapping ellipses, then spray texture.
+        for (rect, color) in [
+            (RectI::new(196, 300, 300, 398), pink),
+            (RectI::new(138, 348, 236, 446), light_pink),
+            (RectI::new(296, 330, 408, 428), light_pink),
+            (RectI::new(168, 286, 272, 388), light_pink),
+            (RectI::new(258, 274, 366, 380), pink),
+            (RectI::new(110, 396, 208, 474), pink),
+            (RectI::new(360, 352, 456, 436), pink),
+            (RectI::new(206, 362, 322, 470), light_pink),
+        ] {
+            paint::ellipse(doc, rect, 0.5, Some(color), color);
+        }
+        paint::spray(doc, pt!(286, 378), 124.0, 1600, pink, &mut Rng::new(11));
+        paint::spray(doc, pt!(232, 412), 92.0, 900, light_pink, &mut Rng::new(12));
+        paint::spray(
+            doc,
+            pt!(352, 388),
+            88.0,
+            1000,
+            light_pink,
+            &mut Rng::new(13),
+        );
+        paint::spray(
+            doc,
+            pt!(300, 336),
+            82.0,
+            700,
+            Color32::WHITE,
+            &mut Rng::new(14),
+        );
+        for (x, y) in [
+            (214, 342),
+            (356, 338),
+            (152, 418),
+            (426, 382),
+            (250, 310),
+            (390, 410),
+            (190, 390),
+            (318, 300),
+        ] {
+            paint::ellipse(
+                doc,
+                RectI::new(x - 5, y - 5, x + 5, y + 5),
+                0.5,
+                Some(sun),
+                sun,
+            );
+        }
+
+        // Birds.
+        for (x, y) in [(604, 176), (650, 148), (706, 196)] {
+            paint::line(doc, pt!(x, y), pt!(x + 18, y - 12), 3.0, ink);
+            paint::line(doc, pt!(x + 18, y - 12), pt!(x + 36, y), 3.0, ink);
+        }
+
+        // Grass along the bottom, and a loose signature.
+        for i in 0..38 {
+            let x = 20 + i * 34;
+            let height = 18.0 + (i * 37 % 36) as f32;
+            paint::line(
+                doc,
+                pt!(x as f32, 810.0),
+                pt!(x as f32 + (i as f32 % 3.0 - 1.0) * 10.0, 810.0 - height),
+                2.0,
+                Color32::from_rgb(62, 93, 66),
+            );
+        }
+        paint::line(doc, pt!(1060, 744), pt!(1106, 714), 5.0, coral);
+        paint::line(doc, pt!(1106, 714), pt!(1150, 726), 5.0, coral);
+        paint::line(doc, pt!(1150, 726), pt!(1188, 702), 5.0, coral);
+
+        doc.mark_all_dirty();
+        app.tool = Tool::Brush;
+        app.brush_size = 18.0;
+        app.primary = coral;
+        app.secondary = Color32::WHITE;
+        app.recent_colors = vec![
+            coral,
+            Color32::from_rgb(69, 118, 139),
+            sun,
+            deep_sage,
+            ink,
+            pink,
+            cream,
+        ];
+        app.dirty = false;
+        app.history.clear();
+    }
+}
