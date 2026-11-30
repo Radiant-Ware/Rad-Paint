@@ -1,3 +1,7 @@
+// Release builds are windowed apps on Windows: no console window. Debug builds
+// keep the console so `cargo run` shows the log.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 

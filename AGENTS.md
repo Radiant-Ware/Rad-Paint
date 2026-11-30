@@ -131,6 +131,10 @@ cargo clippy --all-targets -- -D warnings
 - **Pasted floats carry alpha.** A pasted image keeps its transparency, is drawn
   over the canvas while it floats, and `Document::blend_region` composites it on
   commit, so the canvas shows through. Lifted selections are opaque.
+- **The Windows subsystem.** `main.rs` sets
+  `windows_subsystem = "windows"` for release builds so launching the app does
+  not open a console. Debug builds keep the console, which is where `cargo run`
+  logs go.
 - **Clipboard shortcuts are events.** egui-winit turns Cmd/Ctrl+X/C/V into
   `Event::Cut`/`Copy`/`Paste`/`PasteImage` and does not emit key events for them;
   `handle_shortcuts` reads those events. Binding them with `consume_shortcut`
