@@ -33,7 +33,8 @@ Nothing here is scheduled.
 
 ## Platform and release
 
-- **Linux packaging.** A `.desktop` entry, an icon, and an AppImage or Flatpak.
+- **Linux packaging.** `packaging/` now holds a `.desktop` entry, a vector icon
+  and an `appimagetool` script; a Flatpak recipe and a real-desktop test remain.
 - **macOS and Windows packaging.** An app bundle for macOS, and an embedded
   icon/version resource for the Windows executable (that would need a build
   script, which the project currently avoids).

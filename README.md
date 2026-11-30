@@ -169,6 +169,19 @@ The theme preference is written immediately to the platform config directory:
 
 The file is a plain `theme=light`, `theme=dark` or `theme=system` line.
 
+## Packaging
+
+`cargo build --release` produces the single binary in `target/release/rad_paint`.
+
+On Linux, `packaging/make-appimage.sh` wraps it in an AppImage
+(`target/release/RadPaint-<version>-x86_64.AppImage`); it needs `appimagetool`,
+and `VERSION=` and `ARCH=` override the name. The desktop entry and the vector
+icon live in `packaging/`.
+
+Windows and macOS are not packaged yet: the executable carries no icon or
+version resource, and macOS needs an app bundle. Those are tracked in
+[ROADMAP.md](ROADMAP.md).
+
 ## Roadmap
 
 Rad Paint 1.0 is feature-complete against the 0.1 goals. What is deliberately

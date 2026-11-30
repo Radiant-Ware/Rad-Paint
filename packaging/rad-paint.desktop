@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Rad Paint
+GenericName=Paint Program
+Comment=A fast, friendly paint program
+Exec=rad-paint %F
+Icon=rad-paint
+Terminal=false
+Categories=Graphics;2DGraphics;RasterGraphics;
+MimeType=image/png;image/jpeg;image/gif;image/bmp;image/webp;
+Keywords=paint;draw;image;canvas;editor;

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="256" height="256">
+  <title>Rad Paint</title>
+  <rect width="100" height="100" rx="24" ry="24" fill="#FF0C63"/>
+  <polyline points="20,68 36,40 56,52 78,24" fill="none" stroke="#FFFFFF"
+            stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="76" cy="70" r="7.5" fill="#FFD65C"/>
+  <circle cx="58" cy="76" r="5" fill="#FFD65C"/>
+</svg>
