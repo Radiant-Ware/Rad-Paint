@@ -5,6 +5,10 @@ edition = "2024"
 rust-version = "1.95"
 description = "A fast, friendly, multi-platform paint program"
 license = "MIT"
+repository = "https://git.radiantware.xyz/restedwicked/rad-paint"
+readme = "README.md"
+keywords = ["paint", "drawing", "egui", "image-editor"]
+categories = ["graphics"]
 
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = [
