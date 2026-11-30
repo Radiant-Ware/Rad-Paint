@@ -89,7 +89,8 @@ cargo clippy --all-targets -- -D warnings
   `src/main.rs` is only the eframe entry point (env_logger, window options,
   argv path); keep it thin, it cannot be tested.
 - `build.rs` embeds the Windows icon and version resource from
-  `packaging/rad-paint.ico` (a Windows-only build dependency, `winresource`).
+  `packaging/rad-paint.ico` (`winresource`; it is linked on every host but only
+  runs when the target is Windows).
   `cargo run --example icon` regenerates the .ico from `app_icon_at` in
   `app.rs` and `cargo run --example iconset` writes the macOS .iconset, so every
   icon is one drawing.
@@ -120,8 +121,8 @@ cargo clippy --all-targets -- -D warnings
   `env_logger`. The egui crates move in lockstep — bump them together. Do not
   add a dependency for something a few lines of code can do. `arboard` enables
   `wayland-data-control` so Wayland sessions get native clipboard access (X11
-  uses x11rb). `winresource` is a Windows-only build dependency for the icon and
-  version resource.
+  uses x11rb). `winresource` is a build dependency for the icon and version
+  resource; it compiles everywhere and runs only for a Windows target.
 - Commits are Conventional Commits: `type(scope): description`, imperative, with
   the reason in the body when the subject is not enough.
 
