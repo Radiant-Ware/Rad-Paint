@@ -21,6 +21,13 @@ image = { version = "0.25", default-features = false, features = [
 ] }
 rfd = "0.18"
 arboard = { version = "3.7", features = ["wayland-data-control"] }
+
+# eframe builds winit with `default-features = false`, which leaves out
+# `wayland-dlopen`; winit's wayland backend then links libwayland-client at
+# build time. Features are additive, so asking for it here keeps a Linux build
+# from needing Wayland development files (the library is loaded at runtime).
+# Update or drop this when eframe moves to a new winit.
+winit = { version = "0.30", default-features = false, features = ["wayland-dlopen"] }
 log = "0.4"
 env_logger = "0.11"
 

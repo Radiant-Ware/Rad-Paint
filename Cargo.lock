@@ -2882,6 +2882,7 @@ dependencies = [
  "image",
  "log",
  "rfd",
+ "winit",
 ]
 
 [[package]]
