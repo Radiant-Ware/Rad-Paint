@@ -26,7 +26,7 @@ install -m 755 "$root/target/release/rad_paint" "$appdir/Contents/MacOS/rad_pain
 sed "s/@VERSION@/$version/g" "$root/packaging/Info.plist" \
     > "$appdir/Contents/Info.plist"
 
-(cd "$root" && cargo run --quiet --example iconset)
+(cd "$root" && cargo run --quiet --release --example iconset)
 iconutil -c icns "$root/target/RadPaint.iconset" \
     -o "$appdir/Contents/Resources/rad-paint.icns"
 
