@@ -261,15 +261,36 @@ impl Document {
         out
     }
 
-    /// Shrink the canvas to `rect`, keeping only those pixels.
-    pub fn crop_to(&mut self, rect: RectI) {
-        let rect = rect.clamp_to(self.width, self.height);
-        if rect.is_empty() {
+    /// Reframe the canvas to `rect` in the current coordinate space. Content
+    /// keeps its position, anything outside `rect` is dropped, and the new area
+    /// is filled with `background`.
+    pub fn resize_to(&mut self, rect: RectI, background: Color32) {
+        let width = rect.width() as usize;
+        let height = rect.height() as usize;
+        if width == 0 || height == 0 {
             return;
         }
-        let pixels = self.region(rect);
-        self.width = rect.width() as usize;
-        self.height = rect.height() as usize;
+        let background = Color32::from_rgb(background.r(), background.g(), background.b());
+        let (old_width, old_height) = (self.width as i32, self.height as i32);
+        let mut pixels = vec![background; width * height];
+        for y in 0..height {
+            let source_y = y as i32 + rect.y0;
+            if !(0..old_height).contains(&source_y) {
+                continue;
+            }
+            let from_x = rect.x0.max(0);
+            let to_x = (rect.x0 + width as i32).min(old_width);
+            if to_x <= from_x {
+                continue;
+            }
+            let target_x = (from_x - rect.x0) as usize;
+            let count = (to_x - from_x) as usize;
+            let source = source_y as usize * self.width + from_x as usize;
+            let target = y * width + target_x;
+            pixels[target..target + count].copy_from_slice(&self.pixels[source..source + count]);
+        }
+        self.width = width;
+        self.height = height;
         self.pixels = pixels;
         self.mark_all_dirty();
     }
@@ -325,22 +346,31 @@ mod tests {
     }
 
     #[test]
-    fn cropping_keeps_the_selected_pixels() {
+    fn shrinking_keeps_the_selected_pixels() {
         let mut doc = Document::new(10, 8, Color32::WHITE);
         doc.set_pixel(2, 1, Color32::RED);
-        doc.crop_to(RectI::new(1, 1, 6, 5));
+        doc.resize_to(RectI::new(1, 1, 6, 5), Color32::BLACK);
         assert_eq!(doc.size(), (5, 4));
         assert_eq!(doc.pixel(1, 0), Color32::RED);
         assert!(doc.dirty().is_some());
     }
 
     #[test]
-    fn cropping_to_an_empty_rect_is_a_no_op() {
+    fn growing_the_canvas_offsets_the_content() {
         let mut doc = Document::new(4, 4, Color32::WHITE);
-        doc.crop_to(RectI::new(2, 2, 2, 2));
+        doc.set_pixel(0, 0, Color32::RED);
+        let background = Color32::from_rgb(200, 100, 50);
+        doc.resize_to(RectI::new(-2, -2, 4, 4), background);
+        assert_eq!(doc.size(), (6, 6));
+        assert_eq!(doc.pixel(2, 2), Color32::RED);
+        assert_eq!(doc.pixel(0, 0), background);
+    }
+
+    #[test]
+    fn resizing_to_an_empty_rect_is_a_no_op() {
+        let mut doc = Document::new(4, 4, Color32::WHITE);
+        doc.resize_to(RectI::new(2, 2, 2, 2), Color32::BLACK);
         assert_eq!(doc.size(), (4, 4));
-        doc.crop_to(RectI::new(-5, -5, 2, 2));
-        assert_eq!(doc.size(), (2, 2));
     }
 
     #[test]

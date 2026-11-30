@@ -286,7 +286,7 @@ mod tests {
         let mut history = History::default();
         let before = doc.clone();
 
-        doc.crop_to(RectI::new(5, 5, 25, 20));
+        doc.resize_to(RectI::new(5, 5, 25, 20), Color32::BLACK);
         assert!(history.record_replace(before, doc.clone()));
         assert_eq!(doc.size(), (20, 15));
         assert_eq!(doc.pixel(5, 5), Color32::BLACK);

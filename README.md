@@ -14,10 +14,10 @@ Windows, macOS and Linux through [`eframe`](https://github.com/emilk/egui) and
   those pixels; the canvas underneath stays intact while the selection floats
   and is only replaced when you deselect. `Delete` fills the selection with the
   background (secondary) color, `Ctrl+A` selects everything and `Esc` deselects.
-- **Crop**: `Ctrl+Shift+X` shows a crop box with eight handles, seeded from the
-  selection or the whole canvas. Drag it into place, then press `Enter` to crop
-  (`Esc` cancels). The crop is one undo step, even though it changes the canvas
-  size.
+- **Resize**: `Ctrl+Shift+X` shows a resize frame with eight handles, seeded from
+  the selection or the whole canvas. Drag it smaller or larger, then press
+  `Enter` to apply (`Esc` cancels); new area uses the background color and the
+  resize is one undo step. `Ctrl+Alt+C` sets an exact size in pixels.
 - **Real paint behaviour**: secondary-color drawing with the right mouse
   button (and right-click on a palette swatch), shift-constrained lines and
   shapes, adjustable fill tolerance, and soft brush edges that do not turn into
@@ -72,7 +72,8 @@ platform-specific code is used.
 | Pixel grid | `G` |
 | Clear selection or canvas (fills with the background color) | `Delete` |
 | Select all / deselect | `Ctrl+A` / `Ctrl+D` or `Esc` |
-| Crop (handles, then `Enter`) | `Ctrl+Shift+X` |
+| Resize canvas (handles, then `Enter`) | `Ctrl+Shift+X` |
+| Canvas size in pixels | `Ctrl+Alt+C` |
 | Shortcuts dialog | `F1` |
 
 On macOS, `Command` replaces `Ctrl`. Tool keys are `M` (select), `P` (pencil),
@@ -81,7 +82,8 @@ On macOS, `Command` replaces `Ctrl`. Tool keys are `M` (select), `P` (pencil),
 
 ## How it works
 
-- `src/document.rs` — the opaque RGBA canvas, PNG import/export, dirty tracking.
+- `src/document.rs` — the opaque RGBA canvas, resizing, PNG import/export, dirty
+  tracking.
 - `src/paint.rs` — distance-to-segment brushes, scanline flood fill, shape
   rasterisation, spray, and diff bounds.
 - `src/history.rs` — a bounded undo/redo stack of cropped `before`/`after`
@@ -95,7 +97,7 @@ On macOS, `Command` replaces `Ctrl`. Tool keys are `M` (select), `P` (pencil),
 
 An edit snapshots the canvas once while it is in progress, then commits only
 the changed bounding box into history; edits that change the canvas size, such
-as a crop, store the whole document instead. A full-canvas 1600×1000 edit costs 8 MB
+as a resize, store the whole document instead. A full-canvas 1600×1000 edit costs 8 MB
 while it is happening, but a typical brush stroke costs a few kilobytes in
 history. Soft brushes compute coverage from the distance to each stroke segment
 rather than stamping overlapping circles, so edges stay clean.
@@ -115,13 +117,14 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-The suite has 55 tests covering the raster algorithms (line width, soft
+The suite has 58 tests covering the raster algorithms (line width, soft
 falloff, flood-fill boundaries and tolerance, ellipse geometry, diff bounds),
-document import/export, bounded undo/redo (including size-changing crops), real
-pointer painting and undo, shape and fill workflows, selection (marquee, lift,
-move, commit, clear, deselect), the crop box and its handles, zoom shortcuts,
-the new-canvas dialog, and headless UI snapshots for light, dark, dialogs, a
-painted gallery, an active marquee, a floating selection and crop mode.
+document import/export, bounded undo/redo (including size-changing resizes),
+real pointer painting and undo, shape and fill workflows, selection (marquee,
+lift, move, commit, clear, deselect), canvas resizing with handles and the
+pixel-size dialog, zoom shortcuts, the new-canvas dialog, and headless UI
+snapshots for light, dark, dialogs, a painted gallery, an active marquee, a
+floating selection and resize mode.
 
 Snapshots live in `tests/snapshots/` and need a working wgpu adapter (the
 standard software fallbacks work). Update them intentionally:
@@ -143,9 +146,10 @@ The file is a plain `theme=light`, `theme=dark` or `theme=system` line.
 ## Not in 0.1
 
 Clipboard interop, text layers and curved lines are not implemented yet.
-Selection can lift, move, crop and clear pixels, but it does not clip painting
-or rotate and scale the lifted pixels. The toolbar is deliberately small and
-the file format is PNG, so there is no proprietary project file to keep in sync.
+Selection can lift, move and clear pixels and the canvas can be resized, but
+painting is not clipped to a selection and lifted pixels cannot be rotated or
+scaled. The toolbar is deliberately small and the file format is PNG, so there
+is no proprietary project file to keep in sync.
 
 ## License
 
