@@ -220,6 +220,16 @@ struct TextDraft {
     focus: bool,
 }
 
+/// A quadratic curve being shaped: the chord is dragged, then the pointer bends
+/// it until a click commits.
+#[derive(Clone, Copy)]
+struct CurveDraft {
+    start: Pos2,
+    end: Pos2,
+    control: Option<Pos2>,
+    color: Color32,
+}
+
 struct NewCanvas {
     width: u32,
     height: u32,
@@ -265,6 +275,7 @@ pub struct PaintApp {
     resize: Option<ResizeState>,
     canvas_size: Option<CanvasSize>,
     text_dialog: Option<TextDraft>,
+    curve: Option<CurveDraft>,
     pan_drag: Option<PanDrag>,
     rng: Rng,
 
@@ -327,6 +338,7 @@ impl PaintApp {
             resize: None,
             canvas_size: None,
             text_dialog: None,
+            curve: None,
             pan_drag: None,
             rng: Rng::new(0x9E37_79B9_7F4A_7C15),
 
@@ -742,6 +754,7 @@ impl PaintApp {
                             icons::icon_button(ui, tool.icon(), self.tool == tool, true, &tooltip);
                         if response.clicked() {
                             self.commit_floating();
+                            self.curve = None;
                             self.tool = tool;
                         }
                         if index % 2 == 1 {
@@ -943,7 +956,9 @@ impl PaintApp {
             }
             UiAction::Quit => self.request_action(PendingAction::Quit, ctx),
             UiAction::Undo => {
-                if self.floating.is_some() || self.selection_drag.is_some() {
+                if self.curve.is_some() {
+                    self.curve = None;
+                } else if self.floating.is_some() || self.selection_drag.is_some() {
                     // Undo the pending move rather than the edit before it.
                     self.cancel_selection();
                 } else if self.history.undo(&mut self.doc) {
@@ -953,7 +968,9 @@ impl PaintApp {
                 }
             }
             UiAction::Redo => {
-                if self.floating.is_some() || self.selection_drag.is_some() {
+                if self.curve.is_some() {
+                    self.curve = None;
+                } else if self.floating.is_some() || self.selection_drag.is_some() {
                     self.cancel_selection();
                 } else if self.history.redo(&mut self.doc) {
                     self.dirty = true;
@@ -1098,6 +1115,7 @@ impl PaintApp {
             for tool in Tool::ALL {
                 if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, tool.shortcut())) {
                     self.commit_floating();
+                    self.curve = None;
                     self.tool = tool;
                     break;
                 }
@@ -1325,6 +1343,7 @@ impl PaintApp {
         self.paint_selection(&painter, origin);
         self.paint_resize(&painter, canvas_rect, origin);
         self.paint_text_preview(&painter, canvas_rect, origin);
+        self.paint_curve_preview(&painter, canvas_rect, origin);
         self.paint_shape_preview(&painter, &ctx, canvas_rect, viewport, origin);
         self.paint_brush_cursor(&painter, &ctx, canvas_rect);
     }
@@ -1500,6 +1519,29 @@ impl PaintApp {
             )
         };
 
+        if self.curve.is_some() {
+            if escape {
+                self.curve = None;
+                return;
+            }
+            if primary_pressed {
+                self.finish_curve();
+                return;
+            }
+            if let Some(pos) = pointer {
+                let image = self.screen_to_image(clamp_to_canvas(pos), origin);
+                if let Some(curve) = &mut self.curve {
+                    if primary_down {
+                        curve.end = image;
+                    } else {
+                        curve.control = Some(image);
+                    }
+                }
+            }
+            ctx.set_cursor_icon(CursorIcon::Crosshair);
+            return;
+        }
+
         if self.selection_drag.is_some() {
             if escape {
                 self.cancel_selection();
@@ -1599,6 +1641,7 @@ impl PaintApp {
                     Tool::Fill => self.fill_at(image_pos, button),
                     Tool::Select => self.begin_selection(button, image_pos),
                     Tool::Text => self.begin_text(image_pos),
+                    Tool::Curve => self.begin_curve(button, image_pos),
                     _ => self.begin_active(button, image_pos),
                 }
             }
@@ -1825,6 +1868,62 @@ impl PaintApp {
             egui::FontId::proportional((draft.size * self.zoom).max(1.0)),
             self.primary,
         );
+    }
+
+    fn begin_curve(&mut self, button: egui::PointerButton, pos: Pos2) {
+        let color = if button == egui::PointerButton::Primary {
+            self.primary
+        } else {
+            self.secondary
+        };
+        self.add_recent(color);
+        self.curve = Some(CurveDraft {
+            start: pos,
+            end: pos,
+            control: None,
+            color,
+        });
+    }
+
+    fn finish_curve(&mut self) {
+        let Some(curve) = self.curve.take() else {
+            return;
+        };
+        let control = curve.control.unwrap_or(curve.end);
+        if curve.start.distance(curve.end) < 0.5 && control.distance(curve.start) < 0.5 {
+            return;
+        }
+        let before = self.doc.pixels().to_vec();
+        paint::quadratic(
+            &mut self.doc,
+            curve.start,
+            control,
+            curve.end,
+            self.brush_size,
+            curve.color,
+        );
+        if self.history.record(&mut self.doc, &before) {
+            self.dirty = true;
+        }
+    }
+
+    fn paint_curve_preview(&self, painter: &egui::Painter, canvas_rect: Rect, origin: Pos2) {
+        let Some(curve) = &self.curve else {
+            return;
+        };
+        let control = curve.control.unwrap_or(curve.end);
+        let steps = 32;
+        let points: Vec<Pos2> = (0..=steps)
+            .map(|index| {
+                let t = index as f32 / steps as f32;
+                let point = paint::quadratic_point(curve.start, control, curve.end, t);
+                origin + point.to_vec2() * self.zoom
+            })
+            .collect();
+        painter.with_clip_rect(canvas_rect).add(Shape::line(
+            points,
+            Stroke::new((self.brush_size * self.zoom).max(1.0), curve.color),
+        ));
     }
 
     fn begin_selection(&mut self, button: egui::PointerButton, pos: Pos2) {
@@ -2988,6 +3087,7 @@ impl PaintApp {
             ("Brush", "B"),
             ("Eraser", "E"),
             ("Line", "L"),
+            ("Curve", "C"),
             ("Rectangle", "R"),
             ("Ellipse", "O"),
             ("Fill", "F"),
@@ -3279,6 +3379,7 @@ impl PaintApp {
                 self.floating = None;
                 self.float_texture = None;
                 self.resize = None;
+                self.curve = None;
                 self.pan_drag = None;
                 self.pointer_image = None;
                 self.zoom = 1.0;
@@ -3315,6 +3416,7 @@ impl PaintApp {
         self.floating = None;
         self.float_texture = None;
         self.resize = None;
+        self.curve = None;
         self.pan_drag = None;
         self.pointer_image = None;
         self.file_path = None;
@@ -4362,6 +4464,78 @@ mod tests {
         assert_eq!(
             toast.as_deref(),
             Some("Could not copy: nothing is selected")
+        );
+    }
+
+    #[test]
+    fn drawing_a_curve_bends_it_and_undoes() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Curve;
+        h.state_mut().brush_size = 6.0;
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let zoom = h.state().zoom;
+        let screen = |x: f32, y: f32| canvas.min + vec2(x, y) * zoom;
+
+        // Drag a chord, then bend the control point upwards and click.
+        pointer_drag(&mut h, screen(100.0, 300.0), screen(300.0, 300.0));
+        h.run();
+        assert!(h.state().curve.is_some(), "the chord should stay a draft");
+
+        h.event(Event::PointerMoved(screen(200.0, 150.0)));
+        h.step();
+        h.run();
+        pointer_click(&mut h, screen(200.0, 150.0));
+        h.run();
+        assert!(h.state().curve.is_none(), "a click should commit the curve");
+
+        // The quadratic's apex at t = 0.5 is (200, 225).
+        assert_ne!(h.state().doc.pixel(200, 225), Color32::WHITE);
+        assert_eq!(
+            h.state().doc.pixel(200, 299),
+            Color32::WHITE,
+            "the chord should be empty where the curve bends away"
+        );
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert!(
+            h.state()
+                .doc
+                .pixels()
+                .iter()
+                .all(|pixel| *pixel == Color32::WHITE),
+            "undo should remove the curve"
+        );
+    }
+
+    #[test]
+    fn escape_cancels_a_curve_draft() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Curve;
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let zoom = h.state().zoom;
+        let screen = |x: f32, y: f32| canvas.min + vec2(x, y) * zoom;
+
+        pointer_drag(&mut h, screen(100.0, 200.0), screen(300.0, 200.0));
+        h.run();
+        assert!(h.state().curve.is_some());
+        h.key_press_modifiers(Modifiers::NONE, Key::Escape);
+        h.run();
+        assert!(h.state().curve.is_none(), "Escape should drop the draft");
+        assert!(
+            h.state()
+                .doc
+                .pixels()
+                .iter()
+                .all(|pixel| *pixel == Color32::WHITE)
         );
     }
 

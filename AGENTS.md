@@ -3,7 +3,7 @@
 ## What this is
 
 Rad Paint is a single-binary paint program in Rust: an eframe/egui window over a
-wgpu-backed canvas, with eleven tools, region-based undo, and PNG import/export.
+wgpu-backed canvas, with twelve tools, region-based undo, and PNG import/export.
 One crate (`rad_paint`), edition 2024, no workspace members and no
 platform-specific code — the same source builds for Windows, macOS and Linux. It
 is not a document editor: there are no layers and no editable text objects (text
@@ -36,13 +36,14 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-- 76 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
-  falloff, flood-fill boundary and tolerance, ellipse geometry, diff bounds),
-  `history.rs` 7, `document.rs` 14, `text.rs` 2 (atlas rasterising), `app.rs` 42
-  (state, real pointer painting and undo, shape and fill workflows, selection
-  marquee/lift/move/commit, resize frame and handles, canvas-size dialog,
-  rotate/flip, clipboard events and pixel plumbing, text tool, zoom shortcuts,
-  dialogs, UI snapshots). `tests/` holds only `tests/snapshots/`.
+- 79 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 12 (line width, soft
+  falloff, flood-fill boundary and tolerance, ellipse geometry, curve bending,
+  diff bounds), `history.rs` 7, `document.rs` 14, `text.rs` 2 (atlas
+  rasterising), `app.rs` 44 (state, real pointer painting and undo, shape and
+  fill workflows, selection marquee/lift/move/commit, resize frame and handles,
+  canvas-size dialog, rotate/flip, clipboard events and pixel plumbing, text
+  tool, curve tool, zoom shortcuts, dialogs, UI snapshots). `tests/` holds only
+  `tests/snapshots/`.
 - Tests never touch the OS clipboard: `selection_rgba` and `paste_image` carry
   the pixel plumbing that is worth testing, and the arboard calls stay thin.
 - UI tests drive the real `PaintApp::show` through an `egui_kittest::Harness`
@@ -65,8 +66,8 @@ cargo clippy --all-targets -- -D warnings
 - `src/document.rs` — the opaque RGBA canvas, pixel access, resizing, rotation
   and flipping, PNG import/export, dirty tracking. The only module that encodes or decodes image files.
 - `src/paint.rs` — brushes (coverage from the distance to each stroke segment),
-  scanline flood fill, shape rasterisation, spray, diff bounds. Pure functions
-  over pixels and colors; no egui widgets.
+  quadratic curves, scanline flood fill, shape rasterisation, spray, diff
+  bounds. Pure functions over pixels and colors; no egui widgets.
 - `src/history.rs` — bounded undo/redo of cropped before/after regions
   (96 MB / 256 edits by default), whole-document entries for size-changing
   edits such as resize, and the bookkeeping that keeps regions cropped.

@@ -12,6 +12,7 @@ pub enum Icon {
     Brush,
     Eraser,
     Line,
+    Curve,
     Rectangle,
     Ellipse,
     Fill,
@@ -194,6 +195,21 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
             painter.line_segment([p(0.2, 0.8), p(0.8, 0.2)], stroke);
             painter.circle_filled(p(0.2, 0.8), width * 1.4, color);
             painter.circle_filled(p(0.8, 0.2), width * 1.4, color);
+        }
+        Icon::Curve => {
+            let points: Vec<Pos2> = (0..=8)
+                .map(|step| {
+                    let t = step as f32 / 8.0;
+                    let u = 1.0 - t;
+                    p(
+                        u * u * 0.18 + 2.0 * u * t * 0.28 + t * t * 0.82,
+                        u * u * 0.82 + 2.0 * u * t * 0.14 + t * t * 0.42,
+                    )
+                })
+                .collect();
+            painter.add(Shape::line(points, stroke));
+            painter.circle_filled(p(0.18, 0.82), width * 0.9, color);
+            painter.circle_filled(p(0.82, 0.42), width * 0.9, color);
         }
         Icon::Rectangle => {
             painter.rect_stroke(

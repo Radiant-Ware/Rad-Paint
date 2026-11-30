@@ -8,7 +8,7 @@ Windows, macOS and Linux through [`eframe`](https://github.com/emilk/egui) and
 
 ## Features
 
-- **Eleven tools**: rectangular select, pencil, soft brush, eraser, line,
+- **Twelve tools**: rectangular select, pencil, soft brush, eraser, line, curve,
   rectangle, ellipse, flood fill, eyedropper, airbrush and text.
 - **Rectangular selection**: drag a marquee, drag inside it to lift and move
   those pixels; the canvas underneath stays intact while the selection floats
@@ -29,6 +29,8 @@ Windows, macOS and Linux through [`eframe`](https://github.com/emilk/egui) and
 - **Text**: pick the text tool (`T`) and click where the text should start, type
   in the dialog with a live preview behind it, choose the size, then press
   Insert. The text is rasterised in the primary color as one undo step.
+- **Curves**: drag a chord with the curve tool (`C`), move the pointer to bend
+  it, and click to draw. The stroke width follows the brush size.
 - **Real paint behaviour**: secondary-color drawing with the right mouse
   button (and right-click on a palette swatch), shift-constrained lines and
   shapes, adjustable fill tolerance, and soft brush edges that do not turn into
@@ -93,7 +95,7 @@ platform-specific code is used.
 
 On macOS, `Command` replaces `Ctrl`. Tool keys are `M` (select), `P` (pencil),
 `B` (brush), `E` (eraser), `L` (line), `R` (rectangle), `O` (ellipse), `F`
-(fill), `I` (eyedropper), `A` (airbrush) and `T` (text).
+(fill), `I` (eyedropper), `A` (airbrush), `T` (text) and `C` (curve).
 
 ## How it works
 
@@ -133,14 +135,14 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-The suite has 76 tests covering the raster algorithms (line width, soft
+The suite has 79 tests covering the raster algorithms (line width, soft
 falloff, flood-fill boundaries and tolerance, ellipse geometry, diff bounds),
 document import/export, bounded undo/redo (including size-changing resizes),
 real pointer painting and undo, shape and fill workflows, selection (marquee,
 lift, move, commit, clear, deselect), canvas resizing with handles and the
 pixel-size dialog, rotation and flipping, clipboard pixel plumbing (tests never
-touch the OS clipboard), text rasterising and insertion, zoom shortcuts, the
-new-canvas dialog, and headless UI
+touch the OS clipboard), text rasterising and insertion, curve bending, zoom
+shortcuts, the new-canvas dialog, and headless UI
 snapshots for light, dark, dialogs, a painted gallery, an active marquee, a
 floating selection and resize mode.
 
@@ -163,10 +165,11 @@ The file is a plain `theme=light`, `theme=dark` or `theme=system` line.
 
 ## Not in 0.1
 
-Text is rasterised rather than kept as an editable layer, and curved lines are
-not implemented yet. Selection can lift, move, copy, cut and clear pixels and
-the canvas can be resized, rotated and flipped, but painting is not clipped to a
-selection and lifted pixels cannot be rotated or scaled on their own. The toolbar is deliberately small and the file format
+Text is rasterised rather than kept as an editable layer, and a curve has a
+single bend rather than editable control points. Selection can lift, move, copy,
+cut and clear pixels and the canvas can be resized, rotated and flipped, but
+painting is not clipped to a selection and lifted pixels cannot be rotated or
+scaled on their own. The toolbar is deliberately small and the file format
 is PNG, so there is no proprietary project file to keep in sync.
 
 ## License

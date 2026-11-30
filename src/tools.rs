@@ -7,6 +7,7 @@ pub enum Tool {
     Brush,
     Eraser,
     Line,
+    Curve,
     Rectangle,
     Ellipse,
     Fill,
@@ -16,12 +17,13 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Select,
         Self::Pencil,
         Self::Brush,
         Self::Eraser,
         Self::Line,
+        Self::Curve,
         Self::Rectangle,
         Self::Ellipse,
         Self::Fill,
@@ -37,6 +39,7 @@ impl Tool {
             Self::Brush => "Brush",
             Self::Eraser => "Eraser",
             Self::Line => "Line",
+            Self::Curve => "Curve",
             Self::Rectangle => "Rectangle",
             Self::Ellipse => "Ellipse",
             Self::Fill => "Fill",
@@ -53,6 +56,7 @@ impl Tool {
             Self::Brush => egui::Key::B,
             Self::Eraser => egui::Key::E,
             Self::Line => egui::Key::L,
+            Self::Curve => egui::Key::C,
             Self::Rectangle => egui::Key::R,
             Self::Ellipse => egui::Key::O,
             Self::Fill => egui::Key::F,
@@ -69,6 +73,7 @@ impl Tool {
             Self::Brush => "B",
             Self::Eraser => "E",
             Self::Line => "L",
+            Self::Curve => "C",
             Self::Rectangle => "R",
             Self::Ellipse => "O",
             Self::Fill => "F",
@@ -85,6 +90,7 @@ impl Tool {
             Self::Brush => "Drag to paint with a soft round brush.",
             Self::Eraser => "Drag to erase to the secondary color.",
             Self::Line => "Drag to draw a straight line. Hold Shift for 45° steps.",
+            Self::Curve => "Drag a chord, then move to bend it and click to draw. Esc cancels.",
             Self::Rectangle => "Drag to draw a rectangle. Hold Shift for a square.",
             Self::Ellipse => "Drag to draw an ellipse. Hold Shift for a circle.",
             Self::Fill => "Click a region to fill it. Right-click uses the secondary color.",
@@ -100,6 +106,7 @@ impl Tool {
             Self::Brush
                 | Self::Eraser
                 | Self::Line
+                | Self::Curve
                 | Self::Rectangle
                 | Self::Ellipse
                 | Self::Airbrush
@@ -126,6 +133,7 @@ impl Tool {
             Self::Brush => Icon::Brush,
             Self::Eraser => Icon::Eraser,
             Self::Line => Icon::Line,
+            Self::Curve => Icon::Curve,
             Self::Rectangle => Icon::Rectangle,
             Self::Ellipse => Icon::Ellipse,
             Self::Fill => Icon::Fill,

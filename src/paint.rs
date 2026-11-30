@@ -83,6 +83,41 @@ pub fn line(doc: &mut Document, from: egui::Pos2, to: egui::Pos2, thickness: f32
     stroke_segment(doc, from, to, Brush::round(thickness, 1.0), color);
 }
 
+/// A quadratic Bézier stroke, sampled densely enough to look smooth.
+pub fn quadratic(
+    doc: &mut Document,
+    start: egui::Pos2,
+    control: egui::Pos2,
+    end: egui::Pos2,
+    thickness: f32,
+    color: Color32,
+) {
+    let length = start.distance(control) + control.distance(end);
+    let steps = (length * 0.5).ceil().clamp(2.0, 512.0) as usize;
+    let brush = Brush::round(thickness, 1.0);
+    let mut previous = start;
+    for step in 1..=steps {
+        let t = step as f32 / steps as f32;
+        let point = quadratic_point(start, control, end, t);
+        stroke_segment(doc, previous, point, brush, color);
+        previous = point;
+    }
+}
+
+/// A point on the quadratic Bézier `start → control → end`.
+pub fn quadratic_point(
+    start: egui::Pos2,
+    control: egui::Pos2,
+    end: egui::Pos2,
+    t: f32,
+) -> egui::Pos2 {
+    let inverse = 1.0 - t;
+    egui::pos2(
+        inverse * inverse * start.x + 2.0 * inverse * t * control.x + t * t * end.x,
+        inverse * inverse * start.y + 2.0 * inverse * t * control.y + t * t * end.y,
+    )
+}
+
 fn distance_to_segment_sq(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let abx = bx - ax;
     let aby = by - ay;
@@ -497,6 +532,27 @@ mod tests {
         let mut doc = white(50, 50);
         flood_fill(&mut doc, 25, 25, Color32::from_rgb(254, 254, 254), 20).unwrap();
         assert_eq!(doc.pixel(0, 0), Color32::from_rgb(254, 254, 254));
+    }
+
+    #[test]
+    fn quadratic_bends_away_from_the_chord() {
+        let mut doc = Document::new(100, 100, Color32::WHITE);
+        quadratic(
+            &mut doc,
+            egui::pos2(10.0, 50.0),
+            egui::pos2(50.0, 10.0),
+            egui::pos2(90.0, 50.0),
+            3.0,
+            Color32::BLACK,
+        );
+        assert_ne!(doc.pixel(50, 30), Color32::WHITE, "apex should be painted");
+        assert_eq!(
+            doc.pixel(50, 49),
+            Color32::WHITE,
+            "the straight chord should stay empty"
+        );
+        assert_ne!(doc.pixel(10, 50), Color32::WHITE, "start should be painted");
+        assert_ne!(doc.pixel(90, 50), Color32::WHITE, "end should be painted");
     }
 
     #[test]
