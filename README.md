@@ -178,9 +178,11 @@ On Linux, `packaging/make-appimage.sh` wraps it in an AppImage
 and `VERSION=` and `ARCH=` override the name. The desktop entry and the vector
 icon live in `packaging/`.
 
-Windows and macOS are not packaged yet: the executable carries no icon or
-version resource, and macOS needs an app bundle. Those are tracked in
-[ROADMAP.md](ROADMAP.md).
+A Windows build embeds the app icon and version metadata: `build.rs` compiles
+`packaging/rad-paint.ico` into the executable, and `cargo run --example icon`
+regenerates that file from the same drawing the window icon uses. Windows still
+lacks an installer or portable zip, and macOS needs an app bundle; both are
+tracked in [ROADMAP.md](ROADMAP.md).
 
 ## Roadmap
 

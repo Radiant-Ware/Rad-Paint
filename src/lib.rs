@@ -10,4 +10,4 @@ mod text;
 pub mod theme;
 pub mod tools;
 
-pub use app::{PaintApp, app_icon};
+pub use app::{PaintApp, app_icon, app_icon_at};

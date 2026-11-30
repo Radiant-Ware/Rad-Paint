@@ -3538,8 +3538,13 @@ fn pick_save_file(current: Option<&Path>) -> Option<PathBuf> {
 
 /// A 64×64 window icon: a warm rounded tile with a white brush stroke.
 pub fn app_icon() -> egui::IconData {
-    const SIZE: u32 = 64;
-    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    app_icon_at(64)
+}
+
+/// The app mark, rendered into an icon of `size` pixels per side.
+pub fn app_icon_at(size: u32) -> egui::IconData {
+    let size = size.clamp(8, 1024);
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
     let accent = [255u8, 12, 99];
     let ink = [255u8, 255, 255];
     let yellow = [255u8, 214, 92];
@@ -3547,15 +3552,15 @@ pub fn app_icon() -> egui::IconData {
     let stroke_width = 0.055f32;
     let path = [(0.18, 0.72), (0.36, 0.42), (0.56, 0.55), (0.80, 0.22)];
 
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let fx = (x as f32 + 0.5) / SIZE as f32;
-            let fy = (y as f32 + 0.5) / SIZE as f32;
+    for y in 0..size {
+        for x in 0..size {
+            let fx = (x as f32 + 0.5) / size as f32;
+            let fy = (y as f32 + 0.5) / size as f32;
             let qx = (fx - 0.5).abs() - (0.5 - radius);
             let qy = (fy - 0.5).abs() - (0.5 - radius);
             let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
             let signed = outside + qx.max(qy).min(0.0) - radius;
-            let edge = 1.0 / SIZE as f32;
+            let edge = 1.0 / size as f32;
             let tile_alpha = ((-signed / edge) * 255.0).clamp(0.0, 255.0);
 
             let mut rgb = accent.map(|c| c as f32);
@@ -3588,7 +3593,7 @@ pub fn app_icon() -> egui::IconData {
                 alpha = 0.0;
             }
 
-            let index = ((y * SIZE + x) * 4) as usize;
+            let index = ((y * size + x) * 4) as usize;
             rgba[index] = rgb[0].round().clamp(0.0, 255.0) as u8;
             rgba[index + 1] = rgb[1].round().clamp(0.0, 255.0) as u8;
             rgba[index + 2] = rgb[2].round().clamp(0.0, 255.0) as u8;
@@ -3598,8 +3603,8 @@ pub fn app_icon() -> egui::IconData {
 
     egui::IconData {
         rgba,
-        width: SIZE,
-        height: SIZE,
+        width: size,
+        height: size,
     }
 }
 

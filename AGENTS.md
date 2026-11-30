@@ -88,8 +88,12 @@ cargo clippy --all-targets -- -D warnings
 - `src/lib.rs` — module list plus the `PaintApp` / `app_icon` re-exports.
   `src/main.rs` is only the eframe entry point (env_logger, window options,
   argv path); keep it thin, it cannot be tested.
-- No build script and nothing generated. `tests/snapshots/*.png` are the only
-  committed artifacts a tool writes, and they change only on purpose.
+- `build.rs` embeds the Windows icon and version resource from
+  `packaging/rad-paint.ico` (a Windows-only build dependency, `winresource`).
+  `cargo run --example icon` regenerates the .ico from `app_icon_at` in
+  `app.rs`, so the window icon and the executable's icon are one drawing.
+  `tests/snapshots/*.png` and that .ico are the only generated files in the
+  tree, and they change only on purpose.
 
 ## Conventions
 
@@ -115,7 +119,8 @@ cargo clippy --all-targets -- -D warnings
   `env_logger`. The egui crates move in lockstep — bump them together. Do not
   add a dependency for something a few lines of code can do. `arboard` enables
   `wayland-data-control` so Wayland sessions get native clipboard access (X11
-  uses x11rb).
+  uses x11rb). `winresource` is a Windows-only build dependency for the icon and
+  version resource.
 - Commits are Conventional Commits: `type(scope): description`, imperative, with
   the reason in the body when the subject is not enough.
 
