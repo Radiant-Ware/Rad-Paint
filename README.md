@@ -23,8 +23,8 @@ Windows, macOS and Linux through [`eframe`](https://github.com/emilk/egui) and
   the canvas dimensions.
 - **Clipboard**: cut or copy the selection (or the floating pixels) as an image,
   and paste an image from the clipboard. Pasted content floats until you place
-  it and deselect, so it never lands by accident, and transparent areas of a
-  pasted image take the background color.
+  it and deselect, so it never lands by accident. Transparent areas of a pasted
+  image show the canvas through, both while it floats and once it is placed.
 - **Real paint behaviour**: secondary-color drawing with the right mouse
   button (and right-click on a palette swatch), shift-constrained lines and
   shapes, adjustable fill tolerance, and soft brush edges that do not turn into

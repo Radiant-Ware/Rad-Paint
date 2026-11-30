@@ -1862,7 +1862,7 @@ impl PaintApp {
             return;
         };
         self.float_texture = None;
-        self.doc.replace_region(float.rect, &float.pixels);
+        self.doc.blend_region(float.rect, &float.pixels);
         if self.history.record(&mut self.doc, &float.before) {
             self.dirty = true;
         }
@@ -2047,7 +2047,7 @@ impl PaintApp {
     fn rgba_from(pixels: &[Color32], width: usize, height: usize) -> (usize, usize, Vec<u8>) {
         let mut bytes = Vec::with_capacity(pixels.len() * 4);
         for pixel in pixels {
-            bytes.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b(), 255]);
+            bytes.extend_from_slice(&pixel.to_srgba_unmultiplied());
         }
         (width, height, bytes)
     }
@@ -2102,22 +2102,30 @@ impl PaintApp {
 
     /// Float an image from the clipboard so it can be placed before it lands.
     fn paste_image(&mut self, width: usize, height: usize, rgba: &[u8]) {
-        if width == 0 || height == 0 {
-            return;
-        }
-        let Ok(pasted) = Document::from_rgba8_over(width, height, rgba, self.secondary) else {
+        if width == 0
+            || height == 0
+            || width > MAX_DIMENSION
+            || height > MAX_DIMENSION
+            || width.saturating_mul(height) > MAX_PIXELS
+            || rgba.len() != width * height * 4
+        {
             self.toast("That image is too large to paste".to_owned());
             return;
-        };
+        }
+        // Keep the transparency: the float is drawn over the canvas, and
+        // blending it in on commit lets the canvas show through.
+        let pixels: Vec<Color32> = rgba
+            .chunks_exact(4)
+            .map(|pixel| Color32::from_rgba_unmultiplied(pixel[0], pixel[1], pixel[2], pixel[3]))
+            .collect();
         self.commit_floating();
-        let (width, height) = pasted.size();
         let x = (self.doc.width().saturating_sub(width) / 2) as i32;
         let y = (self.doc.height().saturating_sub(height) / 2) as i32;
         let rect = RectI::new(x, y, x + width as i32, y + height as i32);
         self.floating = Some(Floating {
             rect,
             source: None,
-            pixels: pasted.pixels().to_vec(),
+            pixels,
             before: self.doc.pixels().to_vec(),
             was_dirty: self.dirty,
         });
@@ -4220,19 +4228,42 @@ mod tests {
     }
 
     #[test]
-    fn pasting_a_transparent_image_fills_with_the_background_color() {
+    fn pasting_a_transparent_image_shows_the_canvas_under_it() {
         let mut h = harness();
         h.run();
-        let background = Color32::from_rgb(20, 80, 200);
-        h.state_mut().secondary = background;
-        // One transparent pixel, one opaque red.
+        let under = Color32::from_rgb(20, 80, 200);
+        h.state_mut().doc.set_pixel(639, 399, under);
+        // One fully transparent pixel, one opaque red.
         let rgba = [0, 0, 0, 0, 255, 0, 0, 255];
         h.state_mut().paste_image(2, 1, &rgba);
         h.run();
+        assert_eq!(
+            h.state().doc.pixel(639, 399),
+            under,
+            "the canvas is untouched while the paste floats"
+        );
+
         h.key_press_modifiers(Modifiers::COMMAND, Key::D);
         h.run();
-        assert_eq!(h.state().doc.pixel(639, 399), background);
+        assert_eq!(
+            h.state().doc.pixel(639, 399),
+            under,
+            "a transparent pixel lets the canvas show through"
+        );
         assert_eq!(h.state().doc.pixel(640, 399), Color32::RED);
+    }
+
+    #[test]
+    fn copying_a_float_keeps_its_transparency() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().paste_image(1, 1, &[10, 20, 30, 128]);
+        let (width, height, bytes) = h.state().selection_rgba().expect("rgba");
+        assert_eq!((width, height), (1, 1));
+        assert_eq!(
+            bytes[3], 128,
+            "alpha should survive the clipboard round trip"
+        );
     }
 
     #[test]

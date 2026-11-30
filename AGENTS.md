@@ -36,9 +36,9 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-- 66 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
+- 70 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
   falloff, flood-fill boundary and tolerance, ellipse geometry, diff bounds),
-  `history.rs` 7, `document.rs` 11, `app.rs` 37 (state, real pointer painting
+  `history.rs` 7, `document.rs` 13, `app.rs` 39 (state, real pointer painting
   and undo, shape and fill workflows, selection marquee/lift/move/commit, resize
   frame and handles, canvas-size dialog, rotate/flip, clipboard events and pixel
   plumbing, zoom shortcuts, dialogs, UI snapshots). `tests/` holds only
@@ -114,6 +114,9 @@ cargo clippy --all-targets -- -D warnings
 
 ## Gotchas
 
+- **Pasted floats carry alpha.** A pasted image keeps its transparency, is drawn
+  over the canvas while it floats, and `Document::blend_region` composites it on
+  commit, so the canvas shows through. Lifted selections are opaque.
 - **Clipboard shortcuts are events.** egui-winit turns Cmd/Ctrl+X/C/V into
   `Event::Cut`/`Copy`/`Paste`/`PasteImage` and does not emit key events for them;
   `handle_shortcuts` reads those events. Binding them with `consume_shortcut`

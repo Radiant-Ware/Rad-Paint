@@ -85,17 +85,6 @@ impl Document {
     }
 
     pub fn from_rgba8(width: usize, height: usize, rgba: &[u8]) -> Result<Self, ImageError> {
-        Self::from_rgba8_over(width, height, rgba, Color32::WHITE)
-    }
-
-    /// Like [`Self::from_rgba8`], but transparent pixels are composited over
-    /// `background` instead of white.
-    pub fn from_rgba8_over(
-        width: usize,
-        height: usize,
-        rgba: &[u8],
-        background: Color32,
-    ) -> Result<Self, ImageError> {
         if width == 0
             || height == 0
             || width > MAX_DIMENSION
@@ -114,14 +103,12 @@ impl Document {
             if a == 255 {
                 pixels.push(Color32::from_rgb(chunk[0], chunk[1], chunk[2]));
             } else {
-                // Composite over the background, in straight sRGB (the same
-                // arithmetic browsers use).
-                let over =
-                    |c: u8, bg: u8| -> u8 { ((c as u32 * a + bg as u32 * (255 - a)) / 255) as u8 };
+                // Composite over white, in straight sRGB (the same arithmetic browsers use).
+                let over = |c: u8| -> u8 { ((c as u32 * a + 255 * (255 - a)) / 255) as u8 };
                 pixels.push(Color32::from_rgb(
-                    over(chunk[0], background.r()),
-                    over(chunk[1], background.g()),
-                    over(chunk[2], background.b()),
+                    over(chunk[0]),
+                    over(chunk[1]),
+                    over(chunk[2]),
                 ));
             }
         }
@@ -218,6 +205,38 @@ impl Document {
         self.pixels
             .fill(Color32::from_rgb(color.r(), color.g(), color.b()));
         self.mark_all_dirty();
+    }
+
+    /// Blend `pixels` over `rect`, so transparent source pixels reveal the
+    /// canvas instead of being dropped.
+    pub fn blend_region(&mut self, rect: RectI, pixels: &[Color32]) {
+        let rect = rect.clamp_to(self.width, self.height);
+        if rect.is_empty() || pixels.len() != rect.area() {
+            return;
+        }
+        for (index, (x, y)) in rect.iter().enumerate() {
+            let source = pixels[index];
+            let alpha = source.a() as u32;
+            if alpha == 0 {
+                continue;
+            }
+            let target = y as usize * self.width + x as usize;
+            if alpha == 255 {
+                self.pixels[target] = Color32::from_rgb(source.r(), source.g(), source.b());
+                continue;
+            }
+            let inverse = 255 - alpha;
+            let mix = |source: u8, canvas: u8| -> u8 {
+                (source as u32 + (canvas as u32 * inverse + 127) / 255).min(255) as u8
+            };
+            let canvas = self.pixels[target];
+            self.pixels[target] = Color32::from_rgb(
+                mix(source.r(), canvas.r()),
+                mix(source.g(), canvas.g()),
+                mix(source.b(), canvas.b()),
+            );
+        }
+        self.mark_dirty(rect);
     }
 
     pub fn replace_region(&mut self, rect: RectI, pixels: &[Color32]) {
@@ -405,15 +424,24 @@ mod tests {
     }
 
     #[test]
-    fn transparent_pixels_take_the_requested_background() {
-        let background = Color32::from_rgb(10, 20, 30);
-        // Fully transparent, half-transparent red, opaque blue.
-        let rgba = [255, 0, 0, 0, 255, 0, 0, 128, 0, 0, 255, 255];
-        let doc = Document::from_rgba8_over(3, 1, &rgba, background).unwrap();
-        assert_eq!(doc.pixel(0, 0), background);
-        let half = doc.pixel(1, 0);
-        assert!(half.r() > 100 && half.g() < 30, "{half:?}");
-        assert_eq!(doc.pixel(2, 0), Color32::BLUE);
+    fn blending_shows_the_canvas_through_transparent_pixels() {
+        let mut doc = Document::new(2, 1, Color32::from_rgb(200, 0, 0));
+        let float = [
+            Color32::from_rgba_unmultiplied(0, 0, 0, 0),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 255),
+        ];
+        doc.blend_region(RectI::new(0, 0, 2, 1), &float);
+        assert_eq!(doc.pixel(0, 0), Color32::from_rgb(200, 0, 0));
+        assert_eq!(doc.pixel(1, 0), Color32::WHITE);
+    }
+
+    #[test]
+    fn blending_a_half_transparent_pixel_mixes_with_the_canvas() {
+        let mut doc = Document::new(1, 1, Color32::from_rgb(0, 0, 200));
+        let float = [Color32::from_rgba_unmultiplied(200, 0, 0, 128)];
+        doc.blend_region(RectI::new(0, 0, 1, 1), &float);
+        let mixed = doc.pixel(0, 0);
+        assert!(mixed.r() > 80 && mixed.b() > 40, "{mixed:?}");
     }
 
     #[test]
