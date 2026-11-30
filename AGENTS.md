@@ -3,12 +3,12 @@
 ## What this is
 
 Rad Paint is a single-binary paint program in Rust: an eframe/egui window over a
-wgpu-backed canvas, with ten tools, region-based undo, and PNG import/export.
+wgpu-backed canvas, with eleven tools, region-based undo, and PNG import/export.
 One crate (`rad_paint`), edition 2024, no workspace members and no
 platform-specific code — the same source builds for Windows, macOS and Linux. It
-is not a document editor: there are no layers, no text tool and no proprietary
-project file, and the selection is a single rectangular marquee rather than an
-editable object. The app makes no network calls at runtime.
+is not a document editor: there are no layers and no editable text objects (text
+is rasterised when inserted), no proprietary project file, and the selection is
+a single rectangular marquee rather than an editable object. The app makes no network calls at runtime.
 
 ## Build
 
@@ -36,13 +36,13 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-- 71 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
+- 76 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
   falloff, flood-fill boundary and tolerance, ellipse geometry, diff bounds),
-  `history.rs` 7, `document.rs` 13, `app.rs` 40 (state, real pointer painting
-  and undo, shape and fill workflows, selection marquee/lift/move/commit, resize
-  frame and handles, canvas-size dialog, rotate/flip, clipboard events and pixel
-  plumbing, zoom shortcuts, dialogs, UI snapshots). `tests/` holds only
-  `tests/snapshots/`.
+  `history.rs` 7, `document.rs` 14, `text.rs` 2 (atlas rasterising), `app.rs` 42
+  (state, real pointer painting and undo, shape and fill workflows, selection
+  marquee/lift/move/commit, resize frame and handles, canvas-size dialog,
+  rotate/flip, clipboard events and pixel plumbing, text tool, zoom shortcuts,
+  dialogs, UI snapshots). `tests/` holds only `tests/snapshots/`.
 - Tests never touch the OS clipboard: `selection_rgba` and `paste_image` carry
   the pixel plumbing that is worth testing, and the arboard calls stay thin.
 - UI tests drive the real `PaintApp::show` through an `egui_kittest::Harness`
@@ -78,6 +78,8 @@ cargo clippy --all-targets -- -D warnings
 - `src/icons.rs`, `src/theme.rs`, `src/tools.rs` — hand-drawn vector icons and
   the app mark, the light/dark palette and egui styling, and tool metadata with
   shortcuts and hints.
+- `src/text.rs` — rasterises text into canvas pixels by sampling egui's font
+  atlas, so canvas text matches the UI and no font dependency is needed.
 - `src/lib.rs` — module list plus the `PaintApp` / `app_icon` re-exports.
   `src/main.rs` is only the eframe entry point (env_logger, window options,
   argv path); keep it thin, it cannot be tested.

@@ -12,10 +12,11 @@ pub enum Tool {
     Fill,
     Picker,
     Airbrush,
+    Text,
 }
 
 impl Tool {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Select,
         Self::Pencil,
         Self::Brush,
@@ -26,6 +27,7 @@ impl Tool {
         Self::Fill,
         Self::Picker,
         Self::Airbrush,
+        Self::Text,
     ];
 
     pub fn name(self) -> &'static str {
@@ -40,6 +42,7 @@ impl Tool {
             Self::Fill => "Fill",
             Self::Picker => "Eyedropper",
             Self::Airbrush => "Airbrush",
+            Self::Text => "Text",
         }
     }
 
@@ -55,6 +58,7 @@ impl Tool {
             Self::Fill => egui::Key::F,
             Self::Picker => egui::Key::I,
             Self::Airbrush => egui::Key::A,
+            Self::Text => egui::Key::T,
         }
     }
 
@@ -70,6 +74,7 @@ impl Tool {
             Self::Fill => "F",
             Self::Picker => "I",
             Self::Airbrush => "A",
+            Self::Text => "T",
         }
     }
 
@@ -85,6 +90,7 @@ impl Tool {
             Self::Fill => "Click a region to fill it. Right-click uses the secondary color.",
             Self::Picker => "Click to pick a color. Right-click sets the secondary color.",
             Self::Airbrush => "Hold to spray a soft cloud of paint.",
+            Self::Text => "Click to place text, type it in the dialog, then Insert.",
         }
     }
 
@@ -125,6 +131,7 @@ impl Tool {
             Self::Fill => Icon::Fill,
             Self::Picker => Icon::Picker,
             Self::Airbrush => Icon::Airbrush,
+            Self::Text => Icon::Text,
         }
     }
 }

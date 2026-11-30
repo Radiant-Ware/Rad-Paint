@@ -8,8 +8,8 @@ Windows, macOS and Linux through [`eframe`](https://github.com/emilk/egui) and
 
 ## Features
 
-- **Ten tools**: rectangular select, pencil, soft brush, eraser, line,
-  rectangle, ellipse, flood fill, eyedropper and airbrush.
+- **Eleven tools**: rectangular select, pencil, soft brush, eraser, line,
+  rectangle, ellipse, flood fill, eyedropper, airbrush and text.
 - **Rectangular selection**: drag a marquee, drag inside it to lift and move
   those pixels; the canvas underneath stays intact while the selection floats
   and is only replaced when you deselect. `Delete` fills the selection with the
@@ -26,6 +26,9 @@ Windows, macOS and Linux through [`eframe`](https://github.com/emilk/egui) and
   it and deselect, so it never lands by accident. Pasting switches to the select
   tool so the image can be dragged straight into place, and transparent areas
   show the canvas through, both while it floats and once it is placed.
+- **Text**: pick the text tool (`T`) and click where the text should start, type
+  in the dialog with a live preview behind it, choose the size, then press
+  Insert. The text is rasterised in the primary color as one undo step.
 - **Real paint behaviour**: secondary-color drawing with the right mouse
   button (and right-click on a palette swatch), shift-constrained lines and
   shapes, adjustable fill tolerance, and soft brush edges that do not turn into
@@ -85,16 +88,18 @@ platform-specific code is used.
 | Rotate 90° clockwise / counter-clockwise | `Ctrl+R` / `Ctrl+Shift+R` |
 | Flip horizontal / vertical | `Ctrl+Shift+H` / `Ctrl+Shift+V` |
 | Cut / copy / paste | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` |
+| Place text | `T`, then click |
 | Shortcuts dialog | `F1` |
 
 On macOS, `Command` replaces `Ctrl`. Tool keys are `M` (select), `P` (pencil),
 `B` (brush), `E` (eraser), `L` (line), `R` (rectangle), `O` (ellipse), `F`
-(fill), `I` (eyedropper) and `A` (airbrush).
+(fill), `I` (eyedropper), `A` (airbrush) and `T` (text).
 
 ## How it works
 
-- `src/document.rs` — the opaque RGBA canvas, resizing, rotation, flipping, PNG
-  import/export, dirty tracking.
+- `src/document.rs` — the opaque RGBA canvas, resizing, rotation, flipping,
+  blending, PNG import/export, dirty tracking.
+- `src/text.rs` — rasterises text from egui's font atlas into canvas pixels.
 - `src/paint.rs` — distance-to-segment brushes, scanline flood fill, shape
   rasterisation, spray, and diff bounds.
 - `src/history.rs` — a bounded undo/redo stack of cropped `before`/`after`
@@ -128,13 +133,14 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-The suite has 64 tests covering the raster algorithms (line width, soft
+The suite has 76 tests covering the raster algorithms (line width, soft
 falloff, flood-fill boundaries and tolerance, ellipse geometry, diff bounds),
 document import/export, bounded undo/redo (including size-changing resizes),
 real pointer painting and undo, shape and fill workflows, selection (marquee,
 lift, move, commit, clear, deselect), canvas resizing with handles and the
 pixel-size dialog, rotation and flipping, clipboard pixel plumbing (tests never
-touch the OS clipboard), zoom shortcuts, the new-canvas dialog, and headless UI
+touch the OS clipboard), text rasterising and insertion, zoom shortcuts, the
+new-canvas dialog, and headless UI
 snapshots for light, dark, dialogs, a painted gallery, an active marquee, a
 floating selection and resize mode.
 
@@ -157,10 +163,10 @@ The file is a plain `theme=light`, `theme=dark` or `theme=system` line.
 
 ## Not in 0.1
 
-Text layers and curved lines are not implemented yet. Selection can lift, move,
-copy, cut and clear pixels and the canvas can be resized, rotated and flipped,
-but painting is not clipped to a selection and lifted pixels cannot be rotated
-or scaled on their own. The toolbar is deliberately small and the file format
+Text is rasterised rather than kept as an editable layer, and curved lines are
+not implemented yet. Selection can lift, move, copy, cut and clear pixels and
+the canvas can be resized, rotated and flipped, but painting is not clipped to a
+selection and lifted pixels cannot be rotated or scaled on their own. The toolbar is deliberately small and the file format
 is PNG, so there is no proprietary project file to keep in sync.
 
 ## License

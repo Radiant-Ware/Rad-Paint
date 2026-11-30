@@ -17,6 +17,7 @@ pub enum Icon {
     Fill,
     Picker,
     Airbrush,
+    Text,
     Undo,
     Redo,
     Swap,
@@ -259,6 +260,12 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
             ] {
                 painter.circle_filled(p(x, y), r * scale, color);
             }
+        }
+        Icon::Text => {
+            // A capital T: a bar and a stem, with a small foot.
+            painter.line_segment([p(0.20, 0.22), p(0.80, 0.22)], stroke);
+            painter.line_segment([p(0.50, 0.22), p(0.50, 0.82)], stroke);
+            painter.line_segment([p(0.36, 0.82), p(0.64, 0.82)], stroke);
         }
         Icon::Undo => {
             painter.line(

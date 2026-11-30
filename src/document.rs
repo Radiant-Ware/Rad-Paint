@@ -215,28 +215,41 @@ impl Document {
             return;
         }
         for (index, (x, y)) in rect.iter().enumerate() {
-            let source = pixels[index];
-            let alpha = source.a() as u32;
-            if alpha == 0 {
-                continue;
-            }
             let target = y as usize * self.width + x as usize;
-            if alpha == 255 {
-                self.pixels[target] = Color32::from_rgb(source.r(), source.g(), source.b());
-                continue;
-            }
-            let inverse = 255 - alpha;
-            let mix = |source: u8, canvas: u8| -> u8 {
-                (source as u32 + (canvas as u32 * inverse + 127) / 255).min(255) as u8
-            };
-            let canvas = self.pixels[target];
-            self.pixels[target] = Color32::from_rgb(
-                mix(source.r(), canvas.r()),
-                mix(source.g(), canvas.g()),
-                mix(source.b(), canvas.b()),
-            );
+            self.pixels[target] = blend_over(pixels[index], self.pixels[target]);
         }
         self.mark_dirty(rect);
+    }
+
+    /// Blend an image over the canvas at `(x, y)`, clipping it to the canvas.
+    pub fn blend_image(&mut self, x: i32, y: i32, width: usize, height: usize, pixels: &[Color32]) {
+        if width == 0 || height == 0 || pixels.len() != width * height {
+            return;
+        }
+        let mut dirty: Option<RectI> = None;
+        for row in 0..height {
+            let target_y = y + row as i32;
+            if target_y < 0 || target_y >= self.height as i32 {
+                continue;
+            }
+            for column in 0..width {
+                let target_x = x + column as i32;
+                if target_x < 0 || target_x >= self.width as i32 {
+                    continue;
+                }
+                let source = pixels[row * width + column];
+                if source.a() == 0 {
+                    continue;
+                }
+                let index = target_y as usize * self.width + target_x as usize;
+                self.pixels[index] = blend_over(source, self.pixels[index]);
+                let pixel = RectI::new(target_x, target_y, target_x + 1, target_y + 1);
+                dirty = Some(dirty.map_or(pixel, |dirty| dirty.union(pixel)));
+            }
+        }
+        if let Some(dirty) = dirty {
+            self.mark_dirty(dirty);
+        }
     }
 
     pub fn replace_region(&mut self, rect: RectI, pixels: &[Color32]) {
@@ -396,6 +409,23 @@ impl Document {
     }
 }
 
+/// Composite premultiplied `source` over `destination`.
+pub(crate) fn blend_over(source: Color32, destination: Color32) -> Color32 {
+    if source.a() == 0 {
+        return destination;
+    }
+    let inverse = 255 - source.a() as u32;
+    let mix = |src: u8, dst: u8| -> u8 {
+        (src as u32 + (dst as u32 * inverse + 127) / 255).min(255) as u8
+    };
+    Color32::from_rgba_premultiplied(
+        mix(source.r(), destination.r()),
+        mix(source.g(), destination.g()),
+        mix(source.b(), destination.b()),
+        mix(source.a(), destination.a()),
+    )
+}
+
 fn mix_channel(a: u8, b: u8, t: f32) -> u8 {
     let value = a as f32 + (b as f32 - a as f32) * t;
     value.round().clamp(0.0, 255.0) as u8
@@ -433,6 +463,14 @@ mod tests {
         doc.blend_region(RectI::new(0, 0, 2, 1), &float);
         assert_eq!(doc.pixel(0, 0), Color32::from_rgb(200, 0, 0));
         assert_eq!(doc.pixel(1, 0), Color32::WHITE);
+    }
+
+    #[test]
+    fn blending_an_image_clips_to_the_canvas() {
+        let mut doc = Document::new(2, 2, Color32::WHITE);
+        doc.blend_image(1, 1, 2, 2, &[Color32::RED; 4]);
+        assert_eq!(doc.pixel(1, 1), Color32::RED);
+        assert_eq!(doc.pixel(0, 0), Color32::WHITE);
     }
 
     #[test]

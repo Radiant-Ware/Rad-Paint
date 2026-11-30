@@ -6,6 +6,7 @@ pub mod geom;
 pub mod history;
 pub mod icons;
 pub mod paint;
+mod text;
 pub mod theme;
 pub mod tools;
 

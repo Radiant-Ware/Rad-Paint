@@ -210,6 +210,16 @@ struct CanvasSize {
     height: u32,
 }
 
+/// A text being composed before it is rasterised into the canvas.
+struct TextDraft {
+    /// Top-left corner, in image pixels.
+    pos: Pos2,
+    text: String,
+    size: f32,
+    /// Set after the first frame so the editor only takes focus once.
+    focus: bool,
+}
+
 struct NewCanvas {
     width: u32,
     height: u32,
@@ -254,6 +264,7 @@ pub struct PaintApp {
     float_texture: Option<TextureHandle>,
     resize: Option<ResizeState>,
     canvas_size: Option<CanvasSize>,
+    text_dialog: Option<TextDraft>,
     pan_drag: Option<PanDrag>,
     rng: Rng,
 
@@ -315,6 +326,7 @@ impl PaintApp {
             float_texture: None,
             resize: None,
             canvas_size: None,
+            text_dialog: None,
             pan_drag: None,
             rng: Rng::new(0x9E37_79B9_7F4A_7C15),
 
@@ -1194,6 +1206,7 @@ impl PaintApp {
             || self.pending_confirm.is_some()
             || self.new_dialog.is_some()
             || self.canvas_size.is_some()
+            || self.text_dialog.is_some()
             || self.show_shortcuts
             || self.show_about
     }
@@ -1311,6 +1324,7 @@ impl PaintApp {
 
         self.paint_selection(&painter, origin);
         self.paint_resize(&painter, canvas_rect, origin);
+        self.paint_text_preview(&painter, canvas_rect, origin);
         self.paint_shape_preview(&painter, &ctx, canvas_rect, viewport, origin);
         self.paint_brush_cursor(&painter, &ctx, canvas_rect);
     }
@@ -1584,6 +1598,7 @@ impl PaintApp {
                     Tool::Picker => self.pick_color(image_pos, button),
                     Tool::Fill => self.fill_at(image_pos, button),
                     Tool::Select => self.begin_selection(button, image_pos),
+                    Tool::Text => self.begin_text(image_pos),
                     _ => self.begin_active(button, image_pos),
                 }
             }
@@ -1611,6 +1626,7 @@ impl PaintApp {
                             CursorIcon::Crosshair
                         }
                     }
+                    Tool::Text => CursorIcon::Text,
                     _ => CursorIcon::Crosshair,
                 }
             };
@@ -1760,6 +1776,55 @@ impl PaintApp {
             let bounds = self.doc.bounds();
             self.doc.replace_region(bounds, &edit.before);
         }
+    }
+
+    fn begin_text(&mut self, pos: Pos2) {
+        if self.text_dialog.is_some() {
+            return;
+        }
+        self.commit_floating();
+        self.text_dialog = Some(TextDraft {
+            pos,
+            text: String::new(),
+            size: 32.0,
+            focus: false,
+        });
+    }
+
+    fn insert_text(&mut self, ctx: &egui::Context, pos: Pos2, text: &str, size: f32) {
+        let Some((width, height, pixels)) = crate::text::rasterize(ctx, text, size, self.primary)
+        else {
+            return;
+        };
+        let before = self.doc.pixels().to_vec();
+        self.doc.blend_image(
+            pos.x.round() as i32,
+            pos.y.round() as i32,
+            width,
+            height,
+            &pixels,
+        );
+        if self.history.record(&mut self.doc, &before) {
+            self.dirty = true;
+            self.toast("Text inserted".to_owned());
+        }
+    }
+
+    fn paint_text_preview(&self, painter: &egui::Painter, canvas_rect: Rect, origin: Pos2) {
+        let Some(draft) = &self.text_dialog else {
+            return;
+        };
+        if draft.text.is_empty() {
+            return;
+        }
+        let pos = origin + vec2(draft.pos.x * self.zoom, draft.pos.y * self.zoom);
+        painter.with_clip_rect(canvas_rect).text(
+            pos,
+            Align2::LEFT_TOP,
+            &draft.text,
+            egui::FontId::proportional((draft.size * self.zoom).max(1.0)),
+            self.primary,
+        );
     }
 
     fn begin_selection(&mut self, button: egui::PointerButton, pos: Pos2) {
@@ -2533,6 +2598,10 @@ impl PaintApp {
             self.show_canvas_size(ctx);
             return;
         }
+        if self.text_dialog.is_some() {
+            self.show_text_dialog(ctx);
+            return;
+        }
         if self.show_shortcuts {
             self.show_shortcut_dialog(ctx);
             return;
@@ -2838,6 +2907,69 @@ impl PaintApp {
         }
     }
 
+    fn show_text_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut draft) = self.text_dialog.take() else {
+            return;
+        };
+        let mut insert = false;
+        let mut cancel = false;
+        let response = egui::Modal::new(stable_id("text_modal"))
+            .frame(modal_frame(ctx))
+            .backdrop_color(Color32::from_black_alpha(40))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.heading("Text");
+                ui.add_space(6.0);
+                let edit = ui.add(
+                    egui::TextEdit::multiline(&mut draft.text)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Type here"),
+                );
+                if !draft.focus {
+                    edit.request_focus();
+                    draft.focus = true;
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let size_label = ui.label("Size");
+                    ui.add(
+                        egui::DragValue::new(&mut draft.size)
+                            .range(8.0..=256.0)
+                            .speed(1.0)
+                            .suffix(" px"),
+                    )
+                    .labelled_by(size_label.id);
+                    ui.label(
+                        RichText::new("Inserted in the primary color")
+                            .size(11.5)
+                            .color(theme::muted(ui.ctx())),
+                    );
+                });
+                ui.add_space(10.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let enabled = !draft.text.trim().is_empty();
+                    if ui
+                        .add_enabled(enabled, egui::Button::new("Insert"))
+                        .clicked()
+                    {
+                        insert = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if response.backdrop_response.clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            cancel = true;
+        }
+        if insert {
+            self.insert_text(ctx, draft.pos, &draft.text, draft.size);
+        } else if !cancel {
+            self.text_dialog = Some(draft);
+        }
+    }
+
     fn show_shortcut_dialog(&mut self, ctx: &egui::Context) {
         let mut close = false;
         let undo = ctx.format_shortcut(&cmd(Key::Z));
@@ -2861,6 +2993,7 @@ impl PaintApp {
             ("Fill", "F"),
             ("Eyedropper", "I"),
             ("Airbrush", "A"),
+            ("Text", "T"),
         ];
         let colors = [
             ("Swap primary / secondary", "X"),
@@ -4229,6 +4362,67 @@ mod tests {
         assert_eq!(
             toast.as_deref(),
             Some("Could not copy: nothing is selected")
+        );
+    }
+
+    #[test]
+    fn the_text_tool_opens_a_draft_where_the_canvas_is_clicked() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Text;
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        pointer_click(&mut h, canvas.center());
+        h.run();
+        let draft = h
+            .state()
+            .text_dialog
+            .as_ref()
+            .expect("a text draft should open");
+        assert!(draft.text.is_empty());
+        let zoom = h.state().zoom;
+        let expected = (canvas.center() - canvas.min) / zoom;
+        assert!((draft.pos.x - expected.x).abs() < 1.5, "{:?}", draft.pos);
+        assert!((draft.pos.y - expected.y).abs() < 1.5, "{:?}", draft.pos);
+    }
+
+    #[test]
+    fn inserting_text_rasterises_it_into_the_canvas() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().text_dialog = Some(TextDraft {
+            pos: pos2(100.0, 100.0),
+            text: "Hi".to_owned(),
+            size: 48.0,
+            focus: true,
+        });
+        h.step();
+        h.step();
+        h.get_by_label("Insert").click();
+        h.step();
+        h.step();
+        assert!(h.state().text_dialog.is_none());
+        let ink = h
+            .state()
+            .doc
+            .pixels()
+            .iter()
+            .filter(|pixel| **pixel != Color32::WHITE)
+            .count();
+        assert!(ink > 20, "only {ink} pixels were drawn");
+        assert!(h.state().history.can_undo());
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert!(
+            h.state()
+                .doc
+                .pixels()
+                .iter()
+                .all(|pixel| *pixel == Color32::WHITE),
+            "undo should remove the text"
         );
     }
 
