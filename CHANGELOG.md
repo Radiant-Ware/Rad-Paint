@@ -33,7 +33,8 @@ First release: the features the 0.1 README deferred are all in.
 - Zoom and pan (2%-1200%), fit/actual size, pixel grid, light/dark/system
   themes remembered between launches, native file dialogs, drag-and-drop
   opening, and unsaved-change prompts.
-- The Windows build embeds the app icon and version metadata.
+- The Windows build embeds the app icon and version metadata, and
+  `packaging/make-zip.ps1` builds a portable zip.
 - 79 tests, including headless UI snapshot tests.
 
 ### Notes

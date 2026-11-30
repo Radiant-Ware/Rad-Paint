@@ -180,9 +180,11 @@ icon live in `packaging/`.
 
 A Windows build embeds the app icon and version metadata: `build.rs` compiles
 `packaging/rad-paint.ico` into the executable, and `cargo run --example icon`
-regenerates that file from the same drawing the window icon uses. Windows still
-lacks an installer or portable zip, and macOS needs an app bundle; both are
-tracked in [ROADMAP.md](ROADMAP.md).
+regenerates that file from the same drawing the window icon uses.
+`packaging/make-zip.ps1` stages the release binary with the license, README and
+changelog into `target/release/RadPaint-<version>-windows-x86_64.zip`. There is
+no installer yet, and macOS needs an app bundle; both are tracked in
+[ROADMAP.md](ROADMAP.md).
 
 ## Roadmap
 
