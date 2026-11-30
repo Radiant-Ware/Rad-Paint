@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  MSI for Rad Paint. Build it with packaging/make-msi.ps1, which passes the
+  version and the release binary:
+    wix build packaging/rad-paint.wxs -arch x64 -d Version=1.0.0
+              -d ExePath=...\rad_paint.exe -o RadPaint-1.0.0-x86_64.msi
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Rad Paint"
+           Manufacturer="RestedWicked"
+           Version="$(var.Version)"
+           UpgradeCode="EE18A087-3C9A-44FB-996E-F79815BD17F3"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <SummaryInformation Description="Rad Paint, a fast and friendly paint program" />
+
+    <!-- A newer version replaces an older one instead of installing beside it. -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Rad Paint is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- The icon comes out of the executable itself. -->
+    <Icon Id="AppIcon" SourceFile="$(var.ExePath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Rad Paint">
+        <Component Id="MainExecutable" Guid="*">
+          <File Id="RadPaintExe" Source="$(var.ExePath)" KeyPath="yes">
+            <Shortcut Id="StartMenuShortcut"
+                      Directory="ProgramMenuDir"
+                      Name="Rad Paint"
+                      WorkingDirectory="INSTALLFOLDER"
+                      Icon="AppIcon" />
+          </File>
+          <File Id="LicenseFile" Source="$(var.RootDir)\LICENSE" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ProgramMenuDir" Name="Rad Paint" />
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Rad Paint" Level="1">
+      <ComponentRef Id="MainExecutable" />
+    </Feature>
+  </Package>
+</Wix>

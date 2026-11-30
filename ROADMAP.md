@@ -36,8 +36,8 @@ Nothing here is scheduled.
 - **Linux packaging.** `packaging/` now holds a `.desktop` entry, a vector icon
   and an `appimagetool` script; a Flatpak recipe and a real-desktop test remain.
 - **macOS packaging.** An app bundle (`Info.plist` and icon) built on a Mac.
-  Windows has its icon, version resource and a portable zip
-  (`packaging/make-zip.ps1`); an installer is still to do.
+  Windows has its icon, version resource, portable zip and MSI installer;
+  Authenticode signing is still to do.
 - **Wayland verification.** The clipboard enables arboard's
   `wayland-data-control`, but this has only been built on Windows.
 - **Snapshot coverage in CI.** CI runs the non-snapshot tests on a spindle; the

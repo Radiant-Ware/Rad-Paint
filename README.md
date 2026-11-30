@@ -181,10 +181,19 @@ icon live in `packaging/`.
 A Windows build embeds the app icon and version metadata: `build.rs` compiles
 `packaging/rad-paint.ico` into the executable, and `cargo run --example icon`
 regenerates that file from the same drawing the window icon uses.
-`packaging/make-zip.ps1` stages the release binary with the license, README and
-changelog into `target/release/RadPaint-<version>-windows-x86_64.zip`. There is
-no installer yet, and macOS needs an app bundle; both are tracked in
-[ROADMAP.md](ROADMAP.md).
+
+Two Windows packages come from that binary:
+
+- `packaging/make-zip.ps1` — a portable zip
+  (`target/release/RadPaint-<version>-windows-x86_64.zip`) holding the binary,
+  license, README and changelog.
+- `packaging/make-msi.ps1` — an MSI (`target/release/RadPaint-<version>-x64.msi`)
+  that installs to `Program Files\Rad Paint` with a Start menu shortcut, the
+  license beside the binary and an Apps & Features entry with the app icon. It
+  needs WiX 5 (`dotnet tool install --global wix --version 5.0.2`); WiX 7 is not
+  used because it requires accepting its Open Source Maintenance Fee EULA.
+
+macOS still needs an app bundle, which is tracked in [ROADMAP.md](ROADMAP.md).
 
 ## Roadmap
 
