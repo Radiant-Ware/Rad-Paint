@@ -963,7 +963,7 @@ impl PaintApp {
             self.cancel_active();
         }
         let before = self.doc.pixels().to_vec();
-        self.doc.fill_all(Color32::WHITE);
+        self.doc.fill_all(self.secondary);
         if self.history.record(&mut self.doc, &before) {
             self.dirty = true;
             self.toast("Canvas cleared".to_owned());
@@ -2995,6 +2995,51 @@ mod tests {
         assert!(
             h.state().selection.is_some(),
             "the marquee should stay after a click"
+        );
+    }
+
+    #[test]
+    fn clearing_the_canvas_uses_the_background_color() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Brush;
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        pointer_drag(
+            &mut h,
+            canvas.center() - vec2(40.0, 0.0),
+            canvas.center() + vec2(40.0, 0.0),
+        );
+        h.run();
+        assert!(
+            ink_count(h.state()) > 0,
+            "the stroke should paint something"
+        );
+
+        let background = Color32::from_rgb(240, 200, 50);
+        h.state_mut().secondary = background;
+        h.key_press_modifiers(Modifiers::NONE, Key::Delete);
+        h.run();
+        assert!(
+            h.state()
+                .doc
+                .pixels()
+                .iter()
+                .all(|pixel| *pixel == background),
+            "clearing the canvas should fill it with the background color"
+        );
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert!(
+            h.state()
+                .doc
+                .pixels()
+                .iter()
+                .any(|pixel| *pixel != background),
+            "undo should bring the painting back"
         );
     }
 

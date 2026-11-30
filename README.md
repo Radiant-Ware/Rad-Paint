@@ -65,7 +65,7 @@ platform-specific code is used.
 | Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`) |
 | New / open / save / save as | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` |
 | Pixel grid | `G` |
-| Clear selection, or the canvas when nothing is selected | `Delete` |
+| Clear selection or canvas (fills with the background color) | `Delete` |
 | Select all / deselect | `Ctrl+A` / `Ctrl+D` or `Esc` |
 | Shortcuts dialog | `F1` |
 
