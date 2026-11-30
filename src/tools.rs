@@ -2,6 +2,7 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
+    Select,
     Pencil,
     Brush,
     Eraser,
@@ -14,7 +15,8 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
+        Self::Select,
         Self::Pencil,
         Self::Brush,
         Self::Eraser,
@@ -28,6 +30,7 @@ impl Tool {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Select => "Select",
             Self::Pencil => "Pencil",
             Self::Brush => "Brush",
             Self::Eraser => "Eraser",
@@ -42,6 +45,7 @@ impl Tool {
 
     pub fn shortcut(self) -> egui::Key {
         match self {
+            Self::Select => egui::Key::M,
             Self::Pencil => egui::Key::P,
             Self::Brush => egui::Key::B,
             Self::Eraser => egui::Key::E,
@@ -56,6 +60,7 @@ impl Tool {
 
     pub fn shortcut_label(self) -> &'static str {
         match self {
+            Self::Select => "M",
             Self::Pencil => "P",
             Self::Brush => "B",
             Self::Eraser => "E",
@@ -70,6 +75,7 @@ impl Tool {
 
     pub fn hint(self) -> &'static str {
         match self {
+            Self::Select => "Drag a rectangle, drag inside it to move the pixels, Delete to clear.",
             Self::Pencil => "Drag to draw a crisp one-pixel line.",
             Self::Brush => "Drag to paint with a soft round brush.",
             Self::Eraser => "Drag to erase to the secondary color.",
@@ -109,6 +115,7 @@ impl Tool {
     pub fn icon(self) -> crate::icons::Icon {
         use crate::icons::Icon;
         match self {
+            Self::Select => Icon::Select,
             Self::Pencil => Icon::Pencil,
             Self::Brush => Icon::Brush,
             Self::Eraser => Icon::Eraser,

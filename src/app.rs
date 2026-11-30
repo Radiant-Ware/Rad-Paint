@@ -51,6 +51,9 @@ enum UiAction {
     Undo,
     Redo,
     ClearCanvas,
+    ClearSelection,
+    SelectAll,
+    Deselect,
     ZoomIn,
     ZoomOut,
     Fit,
@@ -78,6 +81,24 @@ struct ActiveEdit {
     start: Pos2,
     last: Pos2,
     current: Pos2,
+}
+
+/// Pixels lifted out of the canvas while a selection is being moved.
+struct Floating {
+    rect: RectI,
+    pixels: Vec<Color32>,
+}
+
+/// An in-progress selection drag: drawing a marquee, or moving one.
+struct SelectionDrag {
+    /// Where the pointer went down, in image space.
+    anchor: Pos2,
+    /// The selection when the drag began; empty for a brand-new marquee.
+    original: RectI,
+    /// The lifted pixels, present only while moving.
+    floating: Option<Floating>,
+    /// The canvas as it was before the move, for undo and for repainting.
+    before: Option<Vec<Color32>>,
 }
 
 struct PanDrag {
@@ -133,6 +154,8 @@ pub struct PaintApp {
     show_grid: bool,
 
     active: Option<ActiveEdit>,
+    selection: Option<RectI>,
+    selection_drag: Option<SelectionDrag>,
     pan_drag: Option<PanDrag>,
     rng: Rng,
 
@@ -188,6 +211,8 @@ impl PaintApp {
             show_grid: true,
 
             active: None,
+            selection: None,
+            selection_drag: None,
             pan_drag: None,
             rng: Rng::new(0x9E37_79B9_7F4A_7C15),
 
@@ -319,8 +344,22 @@ impl PaintApp {
                     ui.close();
                 }
                 ui.separator();
-                if menu_entry(ui, "Clear Canvas", Some(KeyShortcut::DELETE), true) {
-                    *action = Some(UiAction::ClearCanvas);
+                if menu_entry(ui, "Select All", Some(cmd(Key::A)), true) {
+                    *action = Some(UiAction::SelectAll);
+                    ui.close();
+                }
+                if menu_entry(ui, "Deselect", Some(cmd(Key::D)), self.selection.is_some()) {
+                    *action = Some(UiAction::Deselect);
+                    ui.close();
+                }
+                ui.separator();
+                let clear = if self.selection.is_some() {
+                    ("Clear Selection", UiAction::ClearSelection)
+                } else {
+                    ("Clear Canvas", UiAction::ClearCanvas)
+                };
+                if menu_entry(ui, clear.0, Some(KeyShortcut::DELETE), true) {
+                    *action = Some(clear.1);
                     ui.close();
                 }
                 ui.separator();
@@ -720,18 +759,27 @@ impl PaintApp {
             }
             UiAction::Quit => self.request_action(PendingAction::Quit, ctx),
             UiAction::Undo => {
+                if self.selection_drag.is_some() {
+                    self.cancel_selection();
+                }
                 if self.history.undo(&mut self.doc) {
                     self.dirty = true;
                     self.pointer_image = None;
                 }
             }
             UiAction::Redo => {
+                if self.selection_drag.is_some() {
+                    self.cancel_selection();
+                }
                 if self.history.redo(&mut self.doc) {
                     self.dirty = true;
                     self.pointer_image = None;
                 }
             }
             UiAction::ClearCanvas => self.clear_canvas(),
+            UiAction::ClearSelection => self.clear_selection(),
+            UiAction::SelectAll => self.select_all(),
+            UiAction::Deselect => self.deselect(),
             UiAction::ZoomIn => {
                 let viewport = self.zoom_viewport(ctx);
                 self.set_zoom_at(self.zoom * 1.25, viewport.center(), viewport);
@@ -789,7 +837,20 @@ impl PaintApp {
         } else if hit(Modifiers::COMMAND, Key::Z) {
             *action = Some(UiAction::Undo);
         } else if hit(Modifiers::NONE, Key::Delete) {
-            *action = Some(UiAction::ClearCanvas);
+            *action = Some(if self.selection.is_some() {
+                UiAction::ClearSelection
+            } else {
+                UiAction::ClearCanvas
+            });
+        } else if hit(Modifiers::COMMAND, Key::A) {
+            *action = Some(UiAction::SelectAll);
+        } else if hit(Modifiers::COMMAND, Key::D)
+            || (self.active.is_none()
+                && self.selection_drag.is_none()
+                && self.selection.is_some()
+                && hit(Modifiers::NONE, Key::Escape))
+        {
+            *action = Some(UiAction::Deselect);
         } else if hit(Modifiers::NONE, Key::X) {
             std::mem::swap(&mut self.primary, &mut self.secondary);
         } else if hit(Modifiers::NONE, Key::D) {
@@ -1009,6 +1070,7 @@ impl PaintApp {
             self.paint_pixel_grid(&painter, canvas_rect, viewport, origin);
         }
 
+        self.paint_selection(&painter, origin);
         self.paint_shape_preview(&painter, &ctx, canvas_rect, viewport, origin);
         self.paint_brush_cursor(&painter, &ctx, canvas_rect);
     }
@@ -1144,6 +1206,23 @@ impl PaintApp {
             )
         };
 
+        if self.selection_drag.is_some() {
+            if escape {
+                self.cancel_selection();
+                return;
+            }
+            if let Some(pos) = pointer {
+                self.update_selection(self.screen_to_image(clamp_to_canvas(pos), origin));
+            }
+            if primary_released || !primary_down {
+                self.finish_selection();
+            } else {
+                ctx.set_cursor_icon(CursorIcon::Grabbing);
+                ctx.request_repaint();
+            }
+            return;
+        }
+
         if let Some((button, tool)) = self.active.as_ref().map(|edit| (edit.button, edit.tool)) {
             if escape {
                 self.cancel_active();
@@ -1224,6 +1303,7 @@ impl PaintApp {
                 match self.tool {
                     Tool::Picker => self.pick_color(image_pos, button),
                     Tool::Fill => self.fill_at(image_pos, button),
+                    Tool::Select => self.begin_selection(button, image_pos),
                     _ => self.begin_active(button, image_pos),
                 }
             }
@@ -1242,6 +1322,15 @@ impl PaintApp {
             } else {
                 match self.tool {
                     Tool::Picker | Tool::Fill => CursorIcon::PointingHand,
+                    Tool::Select => {
+                        if self.selection.is_some_and(|sel| {
+                            sel.contains(image_pos.x.floor() as i32, image_pos.y.floor() as i32)
+                        }) {
+                            CursorIcon::Move
+                        } else {
+                            CursorIcon::Crosshair
+                        }
+                    }
                     _ => CursorIcon::Crosshair,
                 }
             };
@@ -1392,6 +1481,157 @@ impl PaintApp {
         }
     }
 
+    fn begin_selection(&mut self, button: egui::PointerButton, pos: Pos2) {
+        if button != egui::PointerButton::Primary {
+            return;
+        }
+        if let Some(sel) = self
+            .selection
+            .filter(|sel| sel.contains(pos.x.floor() as i32, pos.y.floor() as i32))
+        {
+            self.lift_selection(sel, pos);
+            return;
+        }
+        let empty = RectI::new(
+            pos.x.round() as i32,
+            pos.y.round() as i32,
+            pos.x.round() as i32,
+            pos.y.round() as i32,
+        );
+        self.selection = Some(empty);
+        self.selection_drag = Some(SelectionDrag {
+            anchor: pos,
+            original: RectI::ZERO,
+            floating: None,
+            before: None,
+        });
+    }
+
+    /// Cut the selected pixels out of the canvas so a drag can carry them.
+    fn lift_selection(&mut self, sel: RectI, pos: Pos2) {
+        let before = self.doc.pixels().to_vec();
+        let pixels = self.doc.region(sel);
+        self.doc.fill_rect(sel, Color32::WHITE);
+        self.selection_drag = Some(SelectionDrag {
+            anchor: pos,
+            original: sel,
+            floating: Some(Floating { rect: sel, pixels }),
+            before: Some(before),
+        });
+    }
+
+    fn update_selection(&mut self, pos: Pos2) {
+        let Some(drag) = &mut self.selection_drag else {
+            return;
+        };
+        if let Some(floating) = &mut drag.floating {
+            let dx = (pos.x - drag.anchor.x).round() as i32;
+            let dy = (pos.y - drag.anchor.y).round() as i32;
+            let dx = dx.clamp(
+                -drag.original.x0,
+                self.doc.width() as i32 - drag.original.x1,
+            );
+            let dy = dy.clamp(
+                -drag.original.y0,
+                self.doc.height() as i32 - drag.original.y1,
+            );
+            let rect = RectI::new(
+                drag.original.x0 + dx,
+                drag.original.y0 + dy,
+                drag.original.x1 + dx,
+                drag.original.y1 + dy,
+            );
+            if rect == floating.rect {
+                return;
+            }
+            // Repaint the area the pixels have touched from the pristine
+            // snapshot, then lay them down in their new place.
+            let dirty = floating.rect.union(rect);
+            let before = drag
+                .before
+                .as_ref()
+                .expect("a lifted selection keeps its snapshot");
+            let restored = region_from(before, self.doc.width(), dirty);
+            self.doc.replace_region(dirty, &restored);
+            // The snapshot predates the cut, so restore the hole before
+            // laying the pixels back down.
+            self.doc.fill_rect(drag.original, Color32::WHITE);
+            self.doc.replace_region(rect, &floating.pixels);
+            floating.rect = rect;
+            self.selection = Some(rect);
+        } else {
+            let anchor = drag.anchor;
+            self.selection = Some(
+                RectI::from_bounds(
+                    anchor.x.min(pos.x),
+                    anchor.y.min(pos.y),
+                    anchor.x.max(pos.x),
+                    anchor.y.max(pos.y),
+                )
+                .clamp_to(self.doc.width(), self.doc.height()),
+            );
+        }
+    }
+
+    fn finish_selection(&mut self) {
+        let Some(drag) = self.selection_drag.take() else {
+            return;
+        };
+        if drag.floating.is_some() {
+            if let Some(before) = drag.before
+                && self.history.record(&mut self.doc, &before)
+            {
+                self.dirty = true;
+            }
+            return;
+        }
+        // A click without a drag leaves an empty marquee behind: deselect.
+        if self
+            .selection
+            .is_some_and(|sel| sel.width() < 2 || sel.height() < 2)
+        {
+            self.selection = None;
+        }
+    }
+
+    fn cancel_selection(&mut self) {
+        let Some(drag) = self.selection_drag.take() else {
+            return;
+        };
+        if let (Some(floating), Some(before)) = (drag.floating, drag.before) {
+            let area = floating.rect.union(drag.original);
+            let restored = region_from(&before, self.doc.width(), area);
+            self.doc.replace_region(area, &restored);
+        }
+        self.selection = Some(drag.original).filter(|sel| !sel.is_empty());
+    }
+
+    fn deselect(&mut self) {
+        if self.selection_drag.is_some() {
+            self.cancel_selection();
+        }
+        self.selection = None;
+    }
+
+    fn clear_selection(&mut self) {
+        let Some(sel) = self.selection else {
+            return;
+        };
+        if sel.is_empty() {
+            return;
+        }
+        let before = self.doc.pixels().to_vec();
+        self.doc.fill_rect(sel, Color32::WHITE);
+        if self.history.record(&mut self.doc, &before) {
+            self.dirty = true;
+        }
+    }
+
+    fn select_all(&mut self) {
+        self.deselect();
+        self.selection = Some(self.doc.bounds());
+    }
+
     fn pick_color(&mut self, pos: Pos2, button: egui::PointerButton) {
         let x = pos.x.floor() as i32;
         let y = pos.y.floor() as i32;
@@ -1453,6 +1693,39 @@ impl PaintApp {
             let sy = origin.y + y as f32 * self.zoom;
             painter.line_segment([pos2(clip.min.x, sy), pos2(clip.max.x, sy)], stroke);
         }
+    }
+
+    fn paint_selection(&self, painter: &egui::Painter, origin: Pos2) {
+        let Some(sel) = self.selection else {
+            return;
+        };
+        if sel.is_empty() {
+            return;
+        }
+        let rect = Rect::from_min_max(
+            origin + vec2(sel.x0 as f32 * self.zoom, sel.y0 as f32 * self.zoom),
+            origin + vec2(sel.x1 as f32 * self.zoom, sel.y1 as f32 * self.zoom),
+        );
+        // A white underlay keeps the ants visible over dark pixels.
+        painter.rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, Color32::WHITE),
+            StrokeKind::Outside,
+        );
+        let corners = [
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+            rect.left_top(),
+        ];
+        painter.extend(Shape::dashed_line(
+            &corners,
+            Stroke::new(1.0, Color32::from_black_alpha(220)),
+            4.0,
+            4.0,
+        ));
     }
 
     fn paint_shape_preview(
@@ -1809,6 +2082,7 @@ impl PaintApp {
         let actual = ctx.format_shortcut(&cmd(Key::Num1));
 
         let tools = [
+            ("Select", "M"),
             ("Pencil", "P"),
             ("Brush", "B"),
             ("Eraser", "E"),
@@ -1824,10 +2098,13 @@ impl PaintApp {
             ("Default black and white", "D"),
             ("Brush size", "[ and ]"),
         ];
+        let select_all = ctx.format_shortcut(&cmd(Key::A));
         let editing = [
             ("Undo", undo.as_str()),
             ("Redo", redo.as_str()),
-            ("Clear canvas", "Delete"),
+            ("Select all", select_all.as_str()),
+            ("Deselect", "Esc"),
+            ("Clear selection / canvas", "Delete"),
         ];
         let file = [
             ("New", new.as_str()),
@@ -2064,6 +2341,8 @@ impl PaintApp {
                 self.texture = None;
                 self.texture_size = [0, 0];
                 self.active = None;
+                self.selection = None;
+                self.selection_drag = None;
                 self.pan_drag = None;
                 self.pointer_image = None;
                 self.zoom = 1.0;
@@ -2095,6 +2374,8 @@ impl PaintApp {
         self.texture = None;
         self.texture_size = [0, 0];
         self.active = None;
+        self.selection = None;
+        self.selection_drag = None;
         self.pan_drag = None;
         self.pointer_image = None;
         self.file_path = None;
@@ -2274,6 +2555,17 @@ pub fn app_icon() -> egui::IconData {
         width: SIZE,
         height: SIZE,
     }
+}
+
+/// Copy `rect` out of a full-canvas pixel slice.
+fn region_from(pixels: &[Color32], width: usize, rect: RectI) -> Vec<Color32> {
+    let rect = rect.clamp_to(width, pixels.len() / width.max(1));
+    let mut out = Vec::with_capacity(rect.area());
+    for y in rect.y0..rect.y1 {
+        let row = y as usize * width;
+        out.extend_from_slice(&pixels[row + rect.x0 as usize..row + rect.x1 as usize]);
+    }
+    out
 }
 
 fn distance_to_segment_2d(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
@@ -2479,6 +2771,234 @@ mod tests {
         h.run();
         assert_eq!(h.state().doc.pixel(x, y), Color32::WHITE);
         assert!(h.state().history.can_redo());
+    }
+
+    fn ink_count(app: &PaintApp) -> usize {
+        app.doc
+            .pixels()
+            .iter()
+            .filter(|pixel| **pixel != Color32::WHITE)
+            .count()
+    }
+
+    fn ink_bounds(app: &PaintApp) -> Option<RectI> {
+        let (width, height) = app.doc.size();
+        let mut bounds: Option<RectI> = None;
+        for y in 0..height as i32 {
+            for x in 0..width as i32 {
+                if app.doc.pixel(x, y) != Color32::WHITE {
+                    let pixel = RectI::new(x, y, x + 1, y + 1);
+                    bounds = Some(bounds.map_or(pixel, |bounds| bounds.union(pixel)));
+                }
+            }
+        }
+        bounds
+    }
+
+    fn drag_selection(h: &mut Harness<'_, PaintApp>, from: Pos2, to: Pos2) -> RectI {
+        h.state_mut().tool = Tool::Select;
+        pointer_drag(h, from, to);
+        h.run();
+        h.state()
+            .selection
+            .expect("the drag should leave a selection")
+    }
+
+    #[test]
+    fn dragging_the_select_tool_marks_a_rectangle() {
+        let mut h = harness();
+        h.run();
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let zoom = h.state().zoom;
+        let from = canvas.min + vec2(120.0, 90.0);
+        let to = from + vec2(160.0, 80.0);
+        let sel = drag_selection(&mut h, from, to);
+        let x0 = ((from.x - canvas.min.x) / zoom).round() as i32;
+        let y0 = ((from.y - canvas.min.y) / zoom).round() as i32;
+        assert!((sel.x0 - x0).abs() <= 1, "{sel:?}, expected x0 {x0}");
+        assert!((sel.y0 - y0).abs() <= 1, "{sel:?}, expected y0 {y0}");
+        assert!((sel.width() as f32 - 160.0 / zoom).abs() <= 2.0, "{sel:?}");
+        assert!((sel.height() as f32 - 80.0 / zoom).abs() <= 2.0, "{sel:?}");
+    }
+
+    #[test]
+    fn delete_clears_only_the_selected_pixels() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Brush;
+        h.state_mut().brush_size = 40.0;
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let y = canvas.center().y;
+        pointer_drag(
+            &mut h,
+            pos2(canvas.left() + 40.0, y),
+            pos2(canvas.right() - 40.0, y),
+        );
+        h.run();
+        let painted = ink_count(h.state());
+        assert!(painted > 500, "only {painted} pixels were painted");
+
+        let from = pos2(canvas.center().x - 100.0, canvas.top() + 20.0);
+        let to = pos2(canvas.center().x + 100.0, canvas.bottom() - 20.0);
+        let sel = drag_selection(&mut h, from, to);
+        assert!(!sel.is_empty());
+
+        h.key_press_modifiers(Modifiers::NONE, Key::Delete);
+        h.run();
+        assert!(
+            sel.iter()
+                .all(|(x, y)| h.state().doc.pixel(x, y) == Color32::WHITE),
+            "every selected pixel should be white"
+        );
+        let left = ink_count(h.state());
+        assert!(left > 0 && left < painted, "painted {painted}, {left} left");
+        assert!(h.state().history.can_undo());
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(
+            ink_count(h.state()),
+            painted,
+            "undo should restore the cleared pixels"
+        );
+        assert!(
+            h.state().selection.is_some(),
+            "undo should not drop the marquee"
+        );
+    }
+
+    #[test]
+    fn moving_a_selection_moves_its_pixels() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Brush;
+        h.state_mut().brush_size = 12.0;
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let zoom = h.state().zoom;
+        let start = canvas.center();
+        pointer_drag(&mut h, start, start + vec2(6.0, 0.0));
+        h.run();
+        let before = ink_bounds(h.state()).expect("the stroke should paint something");
+
+        drag_selection(&mut h, start - vec2(30.0, 30.0), start + vec2(30.0, 30.0));
+        let shift = 60.0;
+        pointer_drag(&mut h, start, start + vec2(shift, 0.0));
+        h.run();
+        let after = ink_bounds(h.state()).expect("the pixels should still be there");
+        let dx = (shift / zoom).round() as i32;
+        assert_eq!(after.x0 - before.x0, dx, "{before:?} -> {after:?}");
+        assert_eq!(after.y0, before.y0, "{before:?} -> {after:?}");
+        assert_eq!(after.area(), before.area(), "{before:?} -> {after:?}");
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(
+            ink_bounds(h.state()),
+            Some(before),
+            "one undo should put the pixels back"
+        );
+    }
+
+    #[test]
+    fn escaping_a_move_puts_the_pixels_back() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Brush;
+        h.state_mut().brush_size = 12.0;
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let start = canvas.center();
+        pointer_drag(&mut h, start, start + vec2(6.0, 0.0));
+        h.run();
+        let before = ink_bounds(h.state()).expect("the stroke should paint something");
+        drag_selection(&mut h, start - vec2(30.0, 30.0), start + vec2(30.0, 30.0));
+
+        // Press inside, drag away, then cancel before releasing.
+        h.event(Event::PointerMoved(start));
+        h.step();
+        h.event(Event::PointerButton {
+            pos: start,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+        h.event(Event::PointerMoved(start + vec2(60.0, 0.0)));
+        h.step();
+        h.key_press_modifiers(Modifiers::NONE, Key::Escape);
+        h.step();
+        h.event(Event::PointerButton {
+            pos: start + vec2(60.0, 0.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+        h.run();
+
+        assert_eq!(
+            ink_bounds(h.state()),
+            Some(before),
+            "cancelling a move must restore the pixels"
+        );
+        assert!(
+            h.state().selection.is_some(),
+            "the marquee should survive the cancel"
+        );
+    }
+
+    #[test]
+    fn escape_deselects_without_touching_the_canvas() {
+        let mut h = harness();
+        h.run();
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let ink_before = ink_count(h.state());
+        drag_selection(
+            &mut h,
+            canvas.min + vec2(60.0, 60.0),
+            canvas.min + vec2(220.0, 180.0),
+        );
+        h.key_press_modifiers(Modifiers::NONE, Key::Escape);
+        h.run();
+        assert!(
+            h.state().selection.is_none(),
+            "Escape should drop the marquee"
+        );
+        assert_eq!(ink_count(h.state()), ink_before);
+    }
+
+    #[test]
+    fn selection_snapshot() {
+        let mut h = harness();
+        h.run();
+        demo_art(h.state_mut());
+        h.run();
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let from = canvas.min + canvas.size() * vec2(0.30, 0.28);
+        let to = canvas.min + canvas.size() * vec2(0.56, 0.56);
+        drag_selection(&mut h, from, to);
+        // kittest draws the pointer into the frame; park it so the reference
+        // image shows the marquee alone.
+        h.event(Event::PointerGone);
+        h.run();
+        h.snapshot("selection");
     }
 
     #[test]

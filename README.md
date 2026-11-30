@@ -8,8 +8,11 @@ Windows, macOS and Linux through [`eframe`](https://github.com/emilk/egui) and
 
 ## Features
 
-- **Nine tools**: pencil, soft brush, eraser, line, rectangle, ellipse, flood
-  fill, eyedropper and airbrush.
+- **Ten tools**: rectangular select, pencil, soft brush, eraser, line,
+  rectangle, ellipse, flood fill, eyedropper and airbrush.
+- **Rectangular selection**: drag a marquee, drag inside it to move those
+  pixels, `Delete` to clear them, `Ctrl+A` to select everything and `Esc` to
+  drop the marquee.
 - **Real paint behaviour**: secondary-color drawing with the right mouse
   button (and right-click on a palette swatch), shift-constrained lines and
   shapes, adjustable fill tolerance, and soft brush edges that do not turn into
@@ -62,12 +65,13 @@ platform-specific code is used.
 | Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`) |
 | New / open / save / save as | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` |
 | Pixel grid | `G` |
-| Clear canvas | `Delete` |
+| Clear selection, or the canvas when nothing is selected | `Delete` |
+| Select all / deselect | `Ctrl+A` / `Ctrl+D` or `Esc` |
 | Shortcuts dialog | `F1` |
 
-On macOS, `Command` replaces `Ctrl`. Tool keys are `P` (pencil), `B` (brush),
-`E` (eraser), `L` (line), `R` (rectangle), `O` (ellipse), `F` (fill),
-`I` (eyedropper) and `A` (airbrush).
+On macOS, `Command` replaces `Ctrl`. Tool keys are `M` (select), `P` (pencil),
+`B` (brush), `E` (eraser), `L` (line), `R` (rectangle), `O` (ellipse), `F`
+(fill), `I` (eyedropper) and `A` (airbrush).
 
 ## How it works
 
@@ -77,7 +81,7 @@ On macOS, `Command` replaces `Ctrl`. Tool keys are `P` (pencil), `B` (brush),
 - `src/history.rs` — a bounded undo/redo stack of cropped `before`/`after`
   regions.
 - `src/app.rs` — the immediate-mode UI, canvas transform, input handling,
-  dialogs and file workflows.
+  selection state and its marquee, dialogs and file workflows.
 - `src/icons.rs` — hand-drawn vector tool icons and the app mark.
 - `src/theme.rs` — the light/dark palette and egui styling.
 - `src/tools.rs` — tool metadata, shortcuts and hints.
@@ -103,11 +107,12 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-The suite has 34 tests covering the raster algorithms (line width, soft
+The suite has 40 tests covering the raster algorithms (line width, soft
 falloff, flood-fill boundaries and tolerance, ellipse geometry, diff bounds),
 document import/export, bounded undo/redo, real pointer painting and undo, shape
-and fill workflows, zoom shortcuts, the new-canvas dialog, and headless UI
-snapshots for light, dark, dialogs and a painted gallery.
+and fill workflows, selection (marquee, move, clear, deselect), zoom shortcuts,
+the new-canvas dialog, and headless UI snapshots for light, dark, dialogs, a
+painted gallery and an active marquee.
 
 Snapshots live in `tests/snapshots/` and need a working wgpu adapter (the
 standard software fallbacks work). Update them intentionally:
@@ -128,9 +133,10 @@ The file is a plain `theme=light`, `theme=dark` or `theme=system` line.
 
 ## Not in 0.1
 
-Rectangular selection, clipboard interop, text layers and curved lines are not
-implemented yet. The toolbar is deliberately small and the file format is PNG,
-so there is no proprietary project file to keep in sync.
+Clipboard interop, text layers and curved lines are not implemented yet.
+Selection can move and clear pixels, but it does not crop the canvas, clip
+painting, or keep a floating transform. The toolbar is deliberately small and
+the file format is PNG, so there is no proprietary project file to keep in sync.
 
 ## License
 

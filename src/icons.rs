@@ -7,6 +7,7 @@ use egui::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
+    Select,
     Pencil,
     Brush,
     Eraser,
@@ -134,6 +135,21 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
     let fill = color;
 
     match icon {
+        Icon::Select => {
+            // A dashed marquee: four edges, two dashes each.
+            for (x0, y0, x1, y1) in [
+                (0.14, 0.14, 0.40, 0.14),
+                (0.56, 0.14, 0.86, 0.14),
+                (0.14, 0.86, 0.40, 0.86),
+                (0.56, 0.86, 0.86, 0.86),
+                (0.14, 0.14, 0.14, 0.40),
+                (0.14, 0.56, 0.14, 0.86),
+                (0.86, 0.14, 0.86, 0.40),
+                (0.86, 0.56, 0.86, 0.86),
+            ] {
+                painter.line_segment([p(x0, y0), p(x1, y1)], stroke);
+            }
+        }
         Icon::Pencil => {
             painter.line_segment([p(0.26, 0.78), p(0.66, 0.26)], stroke);
             painter.line_segment(
