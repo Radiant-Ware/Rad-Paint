@@ -89,8 +89,15 @@ struct Floating {
     pixels: Vec<Color32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectionDragKind {
+    Marquee,
+    Move,
+}
+
 /// An in-progress selection drag: drawing a marquee, or moving one.
 struct SelectionDrag {
+    kind: SelectionDragKind,
     /// Where the pointer went down, in image space.
     anchor: Pos2,
     /// The selection when the drag began; empty for a brand-new marquee.
@@ -1489,7 +1496,15 @@ impl PaintApp {
             .selection
             .filter(|sel| sel.contains(pos.x.floor() as i32, pos.y.floor() as i32))
         {
-            self.lift_selection(sel, pos);
+            // A move only lifts the pixels once the pointer actually moves, so
+            // a plain click neither cuts the canvas nor flashes it white.
+            self.selection_drag = Some(SelectionDrag {
+                kind: SelectionDragKind::Move,
+                anchor: pos,
+                original: sel,
+                floating: None,
+                before: None,
+            });
             return;
         }
         let empty = RectI::new(
@@ -1500,6 +1515,7 @@ impl PaintApp {
         );
         self.selection = Some(empty);
         self.selection_drag = Some(SelectionDrag {
+            kind: SelectionDragKind::Marquee,
             anchor: pos,
             original: RectI::ZERO,
             floating: None,
@@ -1507,59 +1523,11 @@ impl PaintApp {
         });
     }
 
-    /// Cut the selected pixels out of the canvas so a drag can carry them.
-    fn lift_selection(&mut self, sel: RectI, pos: Pos2) {
-        let before = self.doc.pixels().to_vec();
-        let pixels = self.doc.region(sel);
-        self.doc.fill_rect(sel, Color32::WHITE);
-        self.selection_drag = Some(SelectionDrag {
-            anchor: pos,
-            original: sel,
-            floating: Some(Floating { rect: sel, pixels }),
-            before: Some(before),
-        });
-    }
-
     fn update_selection(&mut self, pos: Pos2) {
         let Some(drag) = &mut self.selection_drag else {
             return;
         };
-        if let Some(floating) = &mut drag.floating {
-            let dx = (pos.x - drag.anchor.x).round() as i32;
-            let dy = (pos.y - drag.anchor.y).round() as i32;
-            let dx = dx.clamp(
-                -drag.original.x0,
-                self.doc.width() as i32 - drag.original.x1,
-            );
-            let dy = dy.clamp(
-                -drag.original.y0,
-                self.doc.height() as i32 - drag.original.y1,
-            );
-            let rect = RectI::new(
-                drag.original.x0 + dx,
-                drag.original.y0 + dy,
-                drag.original.x1 + dx,
-                drag.original.y1 + dy,
-            );
-            if rect == floating.rect {
-                return;
-            }
-            // Repaint the area the pixels have touched from the pristine
-            // snapshot, then lay them down in their new place.
-            let dirty = floating.rect.union(rect);
-            let before = drag
-                .before
-                .as_ref()
-                .expect("a lifted selection keeps its snapshot");
-            let restored = region_from(before, self.doc.width(), dirty);
-            self.doc.replace_region(dirty, &restored);
-            // The snapshot predates the cut, so restore the hole before
-            // laying the pixels back down.
-            self.doc.fill_rect(drag.original, Color32::WHITE);
-            self.doc.replace_region(rect, &floating.pixels);
-            floating.rect = rect;
-            self.selection = Some(rect);
-        } else {
+        if drag.kind == SelectionDragKind::Marquee {
             let anchor = drag.anchor;
             self.selection = Some(
                 RectI::from_bounds(
@@ -1570,27 +1538,83 @@ impl PaintApp {
                 )
                 .clamp_to(self.doc.width(), self.doc.height()),
             );
+            return;
         }
+
+        let dx = (pos.x - drag.anchor.x).round() as i32;
+        let dy = (pos.y - drag.anchor.y).round() as i32;
+        let dx = dx.clamp(
+            -drag.original.x0,
+            self.doc.width() as i32 - drag.original.x1,
+        );
+        let dy = dy.clamp(
+            -drag.original.y0,
+            self.doc.height() as i32 - drag.original.y1,
+        );
+        let rect = RectI::new(
+            drag.original.x0 + dx,
+            drag.original.y0 + dy,
+            drag.original.x1 + dx,
+            drag.original.y1 + dy,
+        );
+
+        if drag.floating.is_none() {
+            // Still a click rather than a move: leave the canvas alone.
+            if rect == drag.original {
+                return;
+            }
+            let before = self.doc.pixels().to_vec();
+            let pixels = self.doc.region(drag.original);
+            self.doc.fill_rect(drag.original, Color32::WHITE);
+            drag.floating = Some(Floating {
+                rect: drag.original,
+                pixels,
+            });
+            drag.before = Some(before);
+        }
+
+        let floating = drag.floating.as_mut().expect("lifted just above");
+        if rect == floating.rect {
+            return;
+        }
+        // Repaint the area the pixels have touched from the pristine snapshot,
+        // then lay them down in their new place.
+        let dirty = floating.rect.union(rect);
+        let before = drag
+            .before
+            .as_ref()
+            .expect("a lifted selection keeps its snapshot");
+        let restored = region_from(before, self.doc.width(), dirty);
+        self.doc.replace_region(dirty, &restored);
+        // The snapshot predates the cut, so restore the hole before laying the
+        // pixels back down.
+        self.doc.fill_rect(drag.original, Color32::WHITE);
+        self.doc.replace_region(rect, &floating.pixels);
+        floating.rect = rect;
+        self.selection = Some(rect);
     }
 
     fn finish_selection(&mut self) {
         let Some(drag) = self.selection_drag.take() else {
             return;
         };
-        if drag.floating.is_some() {
-            if let Some(before) = drag.before
-                && self.history.record(&mut self.doc, &before)
-            {
-                self.dirty = true;
+        match drag.kind {
+            SelectionDragKind::Move => {
+                if let Some(before) = drag.before
+                    && self.history.record(&mut self.doc, &before)
+                {
+                    self.dirty = true;
+                }
             }
-            return;
-        }
-        // A click without a drag leaves an empty marquee behind: deselect.
-        if self
-            .selection
-            .is_some_and(|sel| sel.width() < 2 || sel.height() < 2)
-        {
-            self.selection = None;
+            // A click without a drag leaves an empty marquee behind: deselect.
+            SelectionDragKind::Marquee => {
+                if self
+                    .selection
+                    .is_some_and(|sel| sel.width() < 2 || sel.height() < 2)
+                {
+                    self.selection = None;
+                }
+            }
         }
     }
 
@@ -1603,7 +1627,10 @@ impl PaintApp {
             let restored = region_from(&before, self.doc.width(), area);
             self.doc.replace_region(area, &restored);
         }
-        self.selection = Some(drag.original).filter(|sel| !sel.is_empty());
+        self.selection = match drag.kind {
+            SelectionDragKind::Move => Some(drag.original),
+            SelectionDragKind::Marquee => None,
+        };
     }
 
     fn deselect(&mut self) {
@@ -2905,6 +2932,64 @@ mod tests {
             ink_bounds(h.state()),
             Some(before),
             "one undo should put the pixels back"
+        );
+    }
+
+    #[test]
+    fn clicking_a_selection_does_not_cut_or_clear_it() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Brush;
+        h.state_mut().brush_size = 12.0;
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let start = canvas.center();
+        pointer_drag(&mut h, start, start + vec2(6.0, 0.0));
+        h.run();
+        let before = ink_bounds(h.state()).expect("the stroke should paint something");
+        drag_selection(&mut h, start - vec2(30.0, 30.0), start + vec2(30.0, 30.0));
+        let undo_before = h.state().history.undo_len();
+
+        // Press inside the marquee: the pixels must stay put, not flash white.
+        h.event(Event::PointerMoved(start));
+        h.step();
+        h.event(Event::PointerButton {
+            pos: start,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+        assert_eq!(
+            ink_bounds(h.state()),
+            Some(before),
+            "pressing must not cut the selection"
+        );
+
+        // Release without moving: still untouched, and no edit recorded.
+        h.event(Event::PointerButton {
+            pos: start,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+        h.run();
+        assert_eq!(
+            ink_bounds(h.state()),
+            Some(before),
+            "a click must not clear or move the selection"
+        );
+        assert_eq!(
+            h.state().history.undo_len(),
+            undo_before,
+            "a click must not record an edit"
+        );
+        assert!(
+            h.state().selection.is_some(),
+            "the marquee should stay after a click"
         );
     }
 
