@@ -36,12 +36,14 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-- 62 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
+- 64 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
   falloff, flood-fill boundary and tolerance, ellipse geometry, diff bounds),
-  `history.rs` 7, `document.rs` 11, `app.rs` 33 (state, real pointer painting
+  `history.rs` 7, `document.rs` 11, `app.rs` 35 (state, real pointer painting
   and undo, shape and fill workflows, selection marquee/lift/move/commit, resize
-  frame and handles, canvas-size dialog, rotate/flip, zoom shortcuts, dialogs,
-  UI snapshots). `tests/` holds only `tests/snapshots/`.
+  frame and handles, canvas-size dialog, rotate/flip, clipboard pixel plumbing,
+  zoom shortcuts, dialogs, UI snapshots). `tests/` holds only `tests/snapshots/`.
+- Tests never touch the OS clipboard: `selection_rgba` and `paste_image` carry
+  the pixel plumbing that is worth testing, and the arboard calls stay thin.
 - UI tests drive the real `PaintApp::show` through an `egui_kittest::Harness`
   (`harness()` / `harness_sized()` in `app.rs`), so new UI behaviour is tested
   by stepping the actual interface, not by calling internals behind it.
@@ -101,9 +103,11 @@ cargo clippy --all-targets -- -D warnings
   Keep new persistence path-injectable so tests never write to the real config
   directory.
 - Dependencies are the egui ecosystem (`eframe`/`egui` 0.37, `egui_kittest`
-  0.37), `image` 0.25, `rfd` 0.18, `log`, `env_logger`. The egui crates move in
-  lockstep — bump them together. Do not add a dependency for something a few
-  lines of code can do.
+  0.37), `image` 0.25, `rfd` 0.18, `arboard` 3.7 for the clipboard, `log`,
+  `env_logger`. The egui crates move in lockstep — bump them together. Do not
+  add a dependency for something a few lines of code can do. `arboard` uses its
+  default features; Wayland clipboard access would need its
+  `wayland-data-control` feature (X11/XWayland works today).
 - Commits are Conventional Commits: `type(scope): description`, imperative, with
   the reason in the body when the subject is not enough.
 

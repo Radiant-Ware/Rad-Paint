@@ -56,6 +56,9 @@ enum UiAction {
     Deselect,
     Resize,
     CanvasSize,
+    Cut,
+    Copy,
+    Paste,
     RotateCw,
     RotateCcw,
     Rotate180,
@@ -96,8 +99,8 @@ struct ActiveEdit {
 struct Floating {
     /// Where the lifted pixels currently sit.
     rect: RectI,
-    /// Where they were lifted from, filled with `background`.
-    source: RectI,
+    /// Where they were lifted from, if they were cut out of the canvas.
+    source: Option<RectI>,
     pixels: Vec<Color32>,
     /// The canvas before the lift, for committing or cancelling.
     before: Vec<Color32>,
@@ -418,6 +421,20 @@ impl PaintApp {
                 }
                 if menu_entry(ui, "Redo", Some(cmd_shift(Key::Z)), self.history.can_redo()) {
                     *action = Some(UiAction::Redo);
+                    ui.close();
+                }
+                ui.separator();
+                let has_selection = self.selection.is_some() || self.floating.is_some();
+                if menu_entry(ui, "Cut", Some(cmd(Key::X)), has_selection) {
+                    *action = Some(UiAction::Cut);
+                    ui.close();
+                }
+                if menu_entry(ui, "Copy", Some(cmd(Key::C)), has_selection) {
+                    *action = Some(UiAction::Copy);
+                    ui.close();
+                }
+                if menu_entry(ui, "Paste", Some(cmd(Key::V)), true) {
+                    *action = Some(UiAction::Paste);
                     ui.close();
                 }
                 ui.separator();
@@ -916,6 +933,9 @@ impl PaintApp {
             UiAction::Deselect => self.deselect(),
             UiAction::Resize => self.begin_resize(),
             UiAction::CanvasSize => self.open_canvas_size(),
+            UiAction::Cut => self.cut_selection(),
+            UiAction::Copy => self.copy_selection(),
+            UiAction::Paste => self.paste_clipboard(),
             UiAction::RotateCw => self.transform_canvas(Document::rotate_90_cw),
             UiAction::RotateCcw => self.transform_canvas(Document::rotate_90_ccw),
             UiAction::Rotate180 => self.transform_canvas(Document::rotate_180),
@@ -1007,6 +1027,12 @@ impl PaintApp {
             *action = Some(UiAction::CanvasSize);
         } else if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::X) {
             *action = Some(UiAction::Resize);
+        } else if hit(Modifiers::COMMAND, Key::C) {
+            *action = Some(UiAction::Copy);
+        } else if hit(Modifiers::COMMAND, Key::X) {
+            *action = Some(UiAction::Cut);
+        } else if hit(Modifiers::COMMAND, Key::V) {
+            *action = Some(UiAction::Paste);
         } else if hit(Modifiers::NONE, Key::X) {
             std::mem::swap(&mut self.primary, &mut self.secondary);
         } else if hit(Modifiers::NONE, Key::D) {
@@ -1797,7 +1823,7 @@ impl PaintApp {
         self.doc.fill_rect(sel, background);
         self.floating = Some(Floating {
             rect: sel,
-            source: sel,
+            source: Some(sel),
             pixels,
             before,
             was_dirty: self.dirty,
@@ -1826,6 +1852,8 @@ impl PaintApp {
         self.float_texture = None;
         if self.history.record(&mut self.doc, &float.before) {
             self.dirty = true;
+        } else {
+            self.dirty = float.was_dirty;
         }
         true
     }
@@ -1853,11 +1881,13 @@ impl PaintApp {
             return;
         };
         self.float_texture = None;
-        let area = float.rect.union(float.source);
-        let restored = region_from(&float.before, self.doc.width(), area);
-        self.doc.replace_region(area, &restored);
+        if let Some(source) = float.source {
+            let area = float.rect.union(source);
+            let restored = region_from(&float.before, self.doc.width(), area);
+            self.doc.replace_region(area, &restored);
+        }
         self.dirty = float.was_dirty;
-        self.selection = Some(float.source);
+        self.selection = float.source;
     }
 
     fn deselect(&mut self) {
@@ -1967,6 +1997,110 @@ impl PaintApp {
         if let Some(resize) = self.resize.take() {
             self.selection = resize.previous_selection;
         }
+    }
+
+    /// Pixels of the floating layer, or of the selection, as RGBA8.
+    fn selection_rgba(&self) -> Option<(usize, usize, Vec<u8>)> {
+        if let Some(float) = &self.floating {
+            let width = float.rect.width() as usize;
+            let height = float.rect.height() as usize;
+            if width == 0 || height == 0 || float.pixels.len() != width * height {
+                return None;
+            }
+            return Some(Self::rgba_from(&float.pixels, width, height));
+        }
+        let sel = self.selection?;
+        if sel.is_empty() {
+            return None;
+        }
+        Some(Self::rgba_from(
+            &self.doc.region(sel),
+            sel.width() as usize,
+            sel.height() as usize,
+        ))
+    }
+
+    fn rgba_from(pixels: &[Color32], width: usize, height: usize) -> (usize, usize, Vec<u8>) {
+        let mut bytes = Vec::with_capacity(pixels.len() * 4);
+        for pixel in pixels {
+            bytes.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b(), 255]);
+        }
+        (width, height, bytes)
+    }
+
+    fn put_selection_on_clipboard(&self) -> Result<(), String> {
+        let Some((width, height, bytes)) = self.selection_rgba() else {
+            return Err("nothing is selected".to_owned());
+        };
+        arboard::Clipboard::new()
+            .and_then(|mut clipboard| {
+                clipboard.set_image(arboard::ImageData {
+                    width,
+                    height,
+                    bytes: bytes.into(),
+                })
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    fn copy_selection(&mut self) {
+        match self.put_selection_on_clipboard() {
+            Ok(()) => self.toast("Copied".to_owned()),
+            Err(error) => self.toast(format!("Could not copy: {error}")),
+        }
+    }
+
+    fn cut_selection(&mut self) {
+        if self.selection.is_none() && self.floating.is_none() {
+            self.toast("Select an area to cut".to_owned());
+            return;
+        }
+        match self.put_selection_on_clipboard() {
+            Ok(()) => {
+                if self.floating.is_some() {
+                    self.delete_floating();
+                } else {
+                    self.clear_selection();
+                }
+                self.selection = None;
+                self.toast("Cut".to_owned());
+            }
+            Err(error) => self.toast(format!("Could not cut: {error}")),
+        }
+    }
+
+    fn paste_clipboard(&mut self) {
+        match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_image()) {
+            Ok(image) => self.paste_image(image.width, image.height, &image.bytes),
+            Err(_) => self.toast("The clipboard has no image".to_owned()),
+        }
+    }
+
+    /// Float an image from the clipboard so it can be placed before it lands.
+    fn paste_image(&mut self, width: usize, height: usize, rgba: &[u8]) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let Ok(pasted) = Document::from_rgba8(width, height, rgba) else {
+            self.toast("That image is too large to paste".to_owned());
+            return;
+        };
+        self.commit_floating();
+        let (width, height) = pasted.size();
+        let x = (self.doc.width().saturating_sub(width) / 2) as i32;
+        let y = (self.doc.height().saturating_sub(height) / 2) as i32;
+        let rect = RectI::new(x, y, x + width as i32, y + height as i32);
+        self.floating = Some(Floating {
+            rect,
+            source: None,
+            pixels: pasted.pixels().to_vec(),
+            before: self.doc.pixels().to_vec(),
+            was_dirty: self.dirty,
+        });
+        self.float_texture = None;
+        self.selection = Some(rect);
+        self.dirty = true;
+        self.toast("Pasted — drag to place, deselect to commit".to_owned());
     }
 
     fn handle_resize_input(
@@ -2699,6 +2833,9 @@ impl PaintApp {
         let select_all = ctx.format_shortcut(&cmd(Key::A));
         let resize = ctx.format_shortcut(&cmd_shift(Key::X));
         let canvas_size = ctx.format_shortcut(&cmd_alt(Key::C));
+        let cut = ctx.format_shortcut(&cmd(Key::X));
+        let copy = ctx.format_shortcut(&cmd(Key::C));
+        let paste = ctx.format_shortcut(&cmd(Key::V));
         let rotate = ctx.format_shortcut(&cmd(Key::R));
         let rotate_ccw = ctx.format_shortcut(&cmd_shift(Key::R));
         let flip_h = ctx.format_shortcut(&cmd_shift(Key::H));
@@ -2706,6 +2843,9 @@ impl PaintApp {
         let editing = [
             ("Undo", undo.as_str()),
             ("Redo", redo.as_str()),
+            ("Cut", cut.as_str()),
+            ("Copy", copy.as_str()),
+            ("Paste", paste.as_str()),
             ("Select all", select_all.as_str()),
             ("Deselect", "Esc"),
             ("Resize…", resize.as_str()),
@@ -2736,7 +2876,7 @@ impl PaintApp {
             .frame(modal_frame(ctx))
             .backdrop_color(Color32::from_black_alpha(110))
             .show(ctx, |ui| {
-                ui.set_width(600.0);
+                ui.set_width(860.0);
                 ui.heading("Keyboard shortcuts");
                 ui.add_space(2.0);
                 ui.label(
@@ -2762,13 +2902,14 @@ impl PaintApp {
                         .map(|(name, key)| ShortcutLine::Item(name, key)),
                 );
 
-                let mut right = vec![ShortcutLine::Heading("EDITING")];
-                right.extend(
+                let mut middle = vec![ShortcutLine::Heading("EDITING")];
+                middle.extend(
                     editing
                         .iter()
                         .map(|(name, key)| ShortcutLine::Item(name, key)),
                 );
-                right.push(ShortcutLine::Heading("FILE"));
+
+                let mut right = vec![ShortcutLine::Heading("FILE")];
                 right.extend(file.iter().map(|(name, key)| ShortcutLine::Item(name, key)));
                 right.push(ShortcutLine::Heading("VIEW"));
                 right.extend(view.iter().map(|(name, key)| ShortcutLine::Item(name, key)));
@@ -2779,42 +2920,44 @@ impl PaintApp {
                         .map(|(name, key)| ShortcutLine::Item(name, key)),
                 );
 
-                let line_in_grid = |ui: &mut Ui, line: Option<&ShortcutLine<'_>>| match line {
-                    Some(ShortcutLine::Heading(title)) => {
-                        ui.label(
-                            RichText::new(*title)
-                                .strong()
-                                .size(10.5)
-                                .color(theme::accent(ui.ctx())),
-                        );
-                        ui.label("");
-                    }
-                    Some(ShortcutLine::Item(name, key)) => {
-                        ui.label(*name);
-                        ui.label(
-                            RichText::new(*key)
-                                .monospace()
-                                .size(11.5)
-                                .color(theme::muted(ui.ctx())),
-                        );
-                    }
-                    None => {
-                        ui.label("");
-                        ui.label("");
-                    }
-                };
+                fn draw_column(ui: &mut Ui, id: &str, lines: &[ShortcutLine<'_>]) {
+                    egui::Grid::new(id)
+                        .num_columns(2)
+                        .spacing(vec2(12.0, 4.0))
+                        .show(ui, |ui| {
+                            for line in lines {
+                                match line {
+                                    ShortcutLine::Heading(title) => {
+                                        ui.label(
+                                            RichText::new(*title)
+                                                .strong()
+                                                .size(10.5)
+                                                .color(theme::accent(ui.ctx())),
+                                        );
+                                        ui.label("");
+                                    }
+                                    ShortcutLine::Item(name, key) => {
+                                        ui.label(*name);
+                                        ui.label(
+                                            RichText::new(*key)
+                                                .monospace()
+                                                .size(11.5)
+                                                .color(theme::muted(ui.ctx())),
+                                        );
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                }
 
-                egui::Grid::new("shortcut_grid")
-                    .num_columns(5)
-                    .spacing(vec2(12.0, 4.0))
-                    .show(ui, |ui| {
-                        for row in 0..left.len().max(right.len()) {
-                            line_in_grid(ui, left.get(row));
-                            ui.allocate_exact_size(vec2(28.0, 1.0), Sense::hover());
-                            line_in_grid(ui, right.get(row));
-                            ui.end_row();
-                        }
-                    });
+                ui.horizontal_top(|ui| {
+                    draw_column(ui, "shortcut_tools", &left);
+                    ui.add_space(26.0);
+                    draw_column(ui, "shortcut_editing", &middle);
+                    ui.add_space(26.0);
+                    draw_column(ui, "shortcut_file", &right);
+                });
 
                 ui.add_space(4.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -4014,6 +4157,48 @@ mod tests {
         h.run();
         assert_eq!(h.state().doc.size(), (1280, 800));
         assert_eq!(h.state().doc.pixel(0, 0), Color32::RED);
+    }
+
+    #[test]
+    fn copying_reads_the_selected_pixels_as_rgba() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().doc.set_pixel(10, 10, Color32::RED);
+        h.state_mut().selection = Some(RectI::new(10, 10, 11, 11));
+        let (width, height, bytes) = h.state().selection_rgba().expect("rgba");
+        assert_eq!((width, height), (1, 1));
+        assert_eq!(bytes, vec![255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn pasting_floats_until_the_selection_is_committed() {
+        let mut h = harness();
+        h.run();
+        let rgba = [
+            255, 0, 0, 255, // red
+            0, 255, 0, 255, // green
+            0, 0, 255, 255, // blue
+            255, 255, 0, 255, // yellow
+        ];
+        h.state_mut().paste_image(2, 2, &rgba);
+        h.run();
+        assert!(h.state().floating.is_some());
+        assert_eq!(
+            h.state().doc.pixel(0, 0),
+            Color32::WHITE,
+            "the canvas stays untouched while pasted content floats"
+        );
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+        h.run();
+        assert_eq!(h.state().doc.pixel(639, 399), Color32::RED);
+        assert_eq!(h.state().doc.pixel(640, 399), Color32::GREEN);
+        assert_eq!(h.state().doc.pixel(639, 400), Color32::BLUE);
+        assert_eq!(h.state().doc.pixel(640, 400), Color32::YELLOW);
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(h.state().doc.pixel(639, 399), Color32::WHITE);
     }
 
     #[test]
