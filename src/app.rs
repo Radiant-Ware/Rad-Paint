@@ -73,6 +73,28 @@ enum UiAction {
     ShowAbout,
 }
 
+/// A clipboard command. egui turns Cmd/Ctrl+X/C/V into events rather than key
+/// presses, so these are read from the event list instead of shortcuts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClipboardAction {
+    Cut,
+    Copy,
+    Paste,
+}
+
+fn clipboard_action(events: &[egui::Event]) -> Option<ClipboardAction> {
+    let mut paste = false;
+    for event in events {
+        match event {
+            egui::Event::Cut => return Some(ClipboardAction::Cut),
+            egui::Event::Copy => return Some(ClipboardAction::Copy),
+            egui::Event::Paste(_) | egui::Event::PasteImage(_) => paste = true,
+            _ => {}
+        }
+    }
+    paste.then_some(ClipboardAction::Paste)
+}
+
 #[derive(Clone, Debug)]
 enum PendingAction {
     New,
@@ -981,6 +1003,14 @@ impl PaintApp {
         if self.resize.is_some() {
             return;
         }
+        if let Some(action) = ctx.input(|input| clipboard_action(&input.events)) {
+            match action {
+                ClipboardAction::Cut => self.cut_selection(),
+                ClipboardAction::Copy => self.copy_selection(),
+                ClipboardAction::Paste => self.paste_clipboard(),
+            }
+            return;
+        }
 
         let hit = |modifiers: Modifiers, key: Key| {
             ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
@@ -1027,12 +1057,6 @@ impl PaintApp {
             *action = Some(UiAction::CanvasSize);
         } else if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::X) {
             *action = Some(UiAction::Resize);
-        } else if hit(Modifiers::COMMAND, Key::C) {
-            *action = Some(UiAction::Copy);
-        } else if hit(Modifiers::COMMAND, Key::X) {
-            *action = Some(UiAction::Cut);
-        } else if hit(Modifiers::COMMAND, Key::V) {
-            *action = Some(UiAction::Paste);
         } else if hit(Modifiers::NONE, Key::X) {
             std::mem::swap(&mut self.primary, &mut self.secondary);
         } else if hit(Modifiers::NONE, Key::D) {
@@ -4157,6 +4181,42 @@ mod tests {
         h.run();
         assert_eq!(h.state().doc.size(), (1280, 800));
         assert_eq!(h.state().doc.pixel(0, 0), Color32::RED);
+    }
+
+    #[test]
+    fn clipboard_shortcuts_arrive_as_events() {
+        assert_eq!(clipboard_action(&[Event::Cut]), Some(ClipboardAction::Cut));
+        assert_eq!(
+            clipboard_action(&[Event::Copy]),
+            Some(ClipboardAction::Copy)
+        );
+        assert_eq!(
+            clipboard_action(&[Event::Paste("text".to_owned())]),
+            Some(ClipboardAction::Paste)
+        );
+        let image = egui::ColorImage::new([1, 1], vec![Color32::WHITE]);
+        assert_eq!(
+            clipboard_action(&[Event::PasteImage(std::sync::Arc::new(image))]),
+            Some(ClipboardAction::Paste)
+        );
+        assert_eq!(
+            clipboard_action(&[Event::PointerMoved(pos2(1.0, 2.0))]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_copy_event_reaches_the_app() {
+        let mut h = harness();
+        h.run();
+        h.event(Event::Copy);
+        h.step();
+        h.run();
+        let toast = h.state().toast.as_ref().map(|toast| toast.text.clone());
+        assert_eq!(
+            toast.as_deref(),
+            Some("Could not copy: nothing is selected")
+        );
     }
 
     #[test]

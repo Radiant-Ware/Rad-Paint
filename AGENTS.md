@@ -36,12 +36,13 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-- 64 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
+- 66 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
   falloff, flood-fill boundary and tolerance, ellipse geometry, diff bounds),
-  `history.rs` 7, `document.rs` 11, `app.rs` 35 (state, real pointer painting
+  `history.rs` 7, `document.rs` 11, `app.rs` 37 (state, real pointer painting
   and undo, shape and fill workflows, selection marquee/lift/move/commit, resize
-  frame and handles, canvas-size dialog, rotate/flip, clipboard pixel plumbing,
-  zoom shortcuts, dialogs, UI snapshots). `tests/` holds only `tests/snapshots/`.
+  frame and handles, canvas-size dialog, rotate/flip, clipboard events and pixel
+  plumbing, zoom shortcuts, dialogs, UI snapshots). `tests/` holds only
+  `tests/snapshots/`.
 - Tests never touch the OS clipboard: `selection_rgba` and `paste_image` carry
   the pixel plumbing that is worth testing, and the arboard calls stay thin.
 - UI tests drive the real `PaintApp::show` through an `egui_kittest::Harness`
@@ -105,14 +106,18 @@ cargo clippy --all-targets -- -D warnings
 - Dependencies are the egui ecosystem (`eframe`/`egui` 0.37, `egui_kittest`
   0.37), `image` 0.25, `rfd` 0.18, `arboard` 3.7 for the clipboard, `log`,
   `env_logger`. The egui crates move in lockstep — bump them together. Do not
-  add a dependency for something a few lines of code can do. `arboard` uses its
-  default features; Wayland clipboard access would need its
-  `wayland-data-control` feature (X11/XWayland works today).
+  add a dependency for something a few lines of code can do. `arboard` enables
+  `wayland-data-control` so Wayland sessions get native clipboard access (X11
+  uses x11rb).
 - Commits are Conventional Commits: `type(scope): description`, imperative, with
   the reason in the body when the subject is not enough.
 
 ## Gotchas
 
+- **Clipboard shortcuts are events.** egui-winit turns Cmd/Ctrl+X/C/V into
+  `Event::Cut`/`Copy`/`Paste`/`PasteImage` and does not emit key events for them;
+  `handle_shortcuts` reads those events. Binding them with `consume_shortcut`
+  compiles and silently never fires.
 - **Line endings.** Everything is LF, and `.gitattributes` (`* text=auto eol=lf`)
   enforces that in the index, the worktree and on every platform. A tool that
   writes CRLF — a Windows editor, or a file copied back from a Windows checkout —
