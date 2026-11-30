@@ -85,6 +85,17 @@ impl Document {
     }
 
     pub fn from_rgba8(width: usize, height: usize, rgba: &[u8]) -> Result<Self, ImageError> {
+        Self::from_rgba8_over(width, height, rgba, Color32::WHITE)
+    }
+
+    /// Like [`Self::from_rgba8`], but transparent pixels are composited over
+    /// `background` instead of white.
+    pub fn from_rgba8_over(
+        width: usize,
+        height: usize,
+        rgba: &[u8],
+        background: Color32,
+    ) -> Result<Self, ImageError> {
         if width == 0
             || height == 0
             || width > MAX_DIMENSION
@@ -103,12 +114,14 @@ impl Document {
             if a == 255 {
                 pixels.push(Color32::from_rgb(chunk[0], chunk[1], chunk[2]));
             } else {
-                // Composite over white, in straight sRGB (the same arithmetic browsers use).
-                let over = |c: u8| -> u8 { ((c as u32 * a + 255 * (255 - a)) / 255) as u8 };
+                // Composite over the background, in straight sRGB (the same
+                // arithmetic browsers use).
+                let over =
+                    |c: u8, bg: u8| -> u8 { ((c as u32 * a + bg as u32 * (255 - a)) / 255) as u8 };
                 pixels.push(Color32::from_rgb(
-                    over(chunk[0]),
-                    over(chunk[1]),
-                    over(chunk[2]),
+                    over(chunk[0], background.r()),
+                    over(chunk[1], background.g()),
+                    over(chunk[2], background.b()),
                 ));
             }
         }
@@ -389,6 +402,18 @@ mod tests {
         assert_eq!(doc.pixel(1, 0), Color32::BLUE);
         let pink = doc.pixel(2, 0);
         assert!(pink.r() == 255 && pink.g() < 130 && pink.b() < 130);
+    }
+
+    #[test]
+    fn transparent_pixels_take_the_requested_background() {
+        let background = Color32::from_rgb(10, 20, 30);
+        // Fully transparent, half-transparent red, opaque blue.
+        let rgba = [255, 0, 0, 0, 255, 0, 0, 128, 0, 0, 255, 255];
+        let doc = Document::from_rgba8_over(3, 1, &rgba, background).unwrap();
+        assert_eq!(doc.pixel(0, 0), background);
+        let half = doc.pixel(1, 0);
+        assert!(half.r() > 100 && half.g() < 30, "{half:?}");
+        assert_eq!(doc.pixel(2, 0), Color32::BLUE);
     }
 
     #[test]

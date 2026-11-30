@@ -2105,7 +2105,7 @@ impl PaintApp {
         if width == 0 || height == 0 {
             return;
         }
-        let Ok(pasted) = Document::from_rgba8(width, height, rgba) else {
+        let Ok(pasted) = Document::from_rgba8_over(width, height, rgba, self.secondary) else {
             self.toast("That image is too large to paste".to_owned());
             return;
         };
@@ -4217,6 +4217,22 @@ mod tests {
             toast.as_deref(),
             Some("Could not copy: nothing is selected")
         );
+    }
+
+    #[test]
+    fn pasting_a_transparent_image_fills_with_the_background_color() {
+        let mut h = harness();
+        h.run();
+        let background = Color32::from_rgb(20, 80, 200);
+        h.state_mut().secondary = background;
+        // One transparent pixel, one opaque red.
+        let rgba = [0, 0, 0, 0, 255, 0, 0, 255];
+        h.state_mut().paste_image(2, 1, &rgba);
+        h.run();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+        h.run();
+        assert_eq!(h.state().doc.pixel(639, 399), background);
+        assert_eq!(h.state().doc.pixel(640, 399), Color32::RED);
     }
 
     #[test]
