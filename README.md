@@ -195,8 +195,9 @@ Two Windows packages come from that binary:
 
 On macOS, `packaging/make-app.sh` builds `Rad Paint.app` (ad-hoc signed) and a
 zip of it under `target/macos/`, using `packaging/Info.plist` and an `.icns`
-generated from the same mark. A release still needs a Developer ID signature and
-notarisation.
+generated from the same mark. Another Mac will ask you to confirm the first
+launch of an ad-hoc signed copy; a release needs a Developer ID signature and
+notarisation to avoid that.
 
 ## Roadmap
 
