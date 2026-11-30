@@ -36,12 +36,12 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-- 58 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
+- 62 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
   falloff, flood-fill boundary and tolerance, ellipse geometry, diff bounds),
-  `history.rs` 7, `document.rs` 8, `app.rs` 32 (state, real pointer painting and
-  undo, shape and fill workflows, selection marquee/lift/move/commit, resize
-  frame and handles, canvas-size dialog, zoom shortcuts, dialogs, UI snapshots).
-  `tests/` holds only `tests/snapshots/`.
+  `history.rs` 7, `document.rs` 11, `app.rs` 33 (state, real pointer painting
+  and undo, shape and fill workflows, selection marquee/lift/move/commit, resize
+  frame and handles, canvas-size dialog, rotate/flip, zoom shortcuts, dialogs,
+  UI snapshots). `tests/` holds only `tests/snapshots/`.
 - UI tests drive the real `PaintApp::show` through an `egui_kittest::Harness`
   (`harness()` / `harness_sized()` in `app.rs`), so new UI behaviour is tested
   by stepping the actual interface, not by calling internals behind it.
@@ -59,8 +59,8 @@ cargo clippy --all-targets -- -D warnings
 
 ## Layout
 
-- `src/document.rs` — the opaque RGBA canvas, pixel access, resizing, PNG
-  import/export, dirty tracking. The only module that encodes or decodes image files.
+- `src/document.rs` — the opaque RGBA canvas, pixel access, resizing, rotation
+  and flipping, PNG import/export, dirty tracking. The only module that encodes or decodes image files.
 - `src/paint.rs` — brushes (coverage from the distance to each stroke segment),
   scanline flood fill, shape rasterisation, spray, diff bounds. Pure functions
   over pixels and colors; no egui widgets.

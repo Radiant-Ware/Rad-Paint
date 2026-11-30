@@ -18,6 +18,9 @@ Windows, macOS and Linux through [`eframe`](https://github.com/emilk/egui) and
   the selection or the whole canvas. Drag it smaller or larger, then press
   `Enter` to apply (`Esc` cancels); new area uses the background color and the
   resize is one undo step. `Ctrl+Alt+C` sets an exact size in pixels.
+- **Rotate and flip**: quarter and half turns, and horizontal or vertical
+  mirrors, from the Image menu. Each is one undo step, and a quarter turn swaps
+  the canvas dimensions.
 - **Real paint behaviour**: secondary-color drawing with the right mouse
   button (and right-click on a palette swatch), shift-constrained lines and
   shapes, adjustable fill tolerance, and soft brush edges that do not turn into
@@ -74,6 +77,8 @@ platform-specific code is used.
 | Select all / deselect | `Ctrl+A` / `Ctrl+D` or `Esc` |
 | Resize canvas (handles, then `Enter`) | `Ctrl+Shift+X` |
 | Canvas size in pixels | `Ctrl+Alt+C` |
+| Rotate 90° clockwise / counter-clockwise | `Ctrl+R` / `Ctrl+Shift+R` |
+| Flip horizontal / vertical | `Ctrl+Shift+H` / `Ctrl+Shift+V` |
 | Shortcuts dialog | `F1` |
 
 On macOS, `Command` replaces `Ctrl`. Tool keys are `M` (select), `P` (pencil),
@@ -82,8 +87,8 @@ On macOS, `Command` replaces `Ctrl`. Tool keys are `M` (select), `P` (pencil),
 
 ## How it works
 
-- `src/document.rs` — the opaque RGBA canvas, resizing, PNG import/export, dirty
-  tracking.
+- `src/document.rs` — the opaque RGBA canvas, resizing, rotation, flipping, PNG
+  import/export, dirty tracking.
 - `src/paint.rs` — distance-to-segment brushes, scanline flood fill, shape
   rasterisation, spray, and diff bounds.
 - `src/history.rs` — a bounded undo/redo stack of cropped `before`/`after`
@@ -117,14 +122,14 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-The suite has 58 tests covering the raster algorithms (line width, soft
+The suite has 62 tests covering the raster algorithms (line width, soft
 falloff, flood-fill boundaries and tolerance, ellipse geometry, diff bounds),
 document import/export, bounded undo/redo (including size-changing resizes),
 real pointer painting and undo, shape and fill workflows, selection (marquee,
 lift, move, commit, clear, deselect), canvas resizing with handles and the
-pixel-size dialog, zoom shortcuts, the new-canvas dialog, and headless UI
-snapshots for light, dark, dialogs, a painted gallery, an active marquee, a
-floating selection and resize mode.
+pixel-size dialog, rotation and flipping, zoom shortcuts, the new-canvas dialog,
+and headless UI snapshots for light, dark, dialogs, a painted gallery, an active
+marquee, a floating selection and resize mode.
 
 Snapshots live in `tests/snapshots/` and need a working wgpu adapter (the
 standard software fallbacks work). Update them intentionally:
@@ -146,10 +151,10 @@ The file is a plain `theme=light`, `theme=dark` or `theme=system` line.
 ## Not in 0.1
 
 Clipboard interop, text layers and curved lines are not implemented yet.
-Selection can lift, move and clear pixels and the canvas can be resized, but
-painting is not clipped to a selection and lifted pixels cannot be rotated or
-scaled. The toolbar is deliberately small and the file format is PNG, so there
-is no proprietary project file to keep in sync.
+Selection can lift, move and clear pixels and the canvas can be resized, rotated
+and flipped, but painting is not clipped to a selection and lifted pixels cannot
+be rotated or scaled on their own. The toolbar is deliberately small and the
+file format is PNG, so there is no proprietary project file to keep in sync.
 
 ## License
 

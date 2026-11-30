@@ -56,6 +56,11 @@ enum UiAction {
     Deselect,
     Resize,
     CanvasSize,
+    RotateCw,
+    RotateCcw,
+    Rotate180,
+    FlipHorizontal,
+    FlipVertical,
     ZoomIn,
     ZoomOut,
     Fit,
@@ -463,6 +468,34 @@ impl PaintApp {
                     self.resize.is_none(),
                 ) {
                     *action = Some(UiAction::CanvasSize);
+                    ui.close();
+                }
+                ui.separator();
+                let free = self.resize.is_none();
+                if menu_entry(ui, "Rotate 90° Clockwise", Some(cmd(Key::R)), free) {
+                    *action = Some(UiAction::RotateCw);
+                    ui.close();
+                }
+                if menu_entry(
+                    ui,
+                    "Rotate 90° Counter-clockwise",
+                    Some(cmd_shift(Key::R)),
+                    free,
+                ) {
+                    *action = Some(UiAction::RotateCcw);
+                    ui.close();
+                }
+                if menu_entry(ui, "Rotate 180°", None, free) {
+                    *action = Some(UiAction::Rotate180);
+                    ui.close();
+                }
+                ui.separator();
+                if menu_entry(ui, "Flip Horizontal", Some(cmd_shift(Key::H)), free) {
+                    *action = Some(UiAction::FlipHorizontal);
+                    ui.close();
+                }
+                if menu_entry(ui, "Flip Vertical", Some(cmd_shift(Key::V)), free) {
+                    *action = Some(UiAction::FlipVertical);
                     ui.close();
                 }
             });
@@ -883,6 +916,11 @@ impl PaintApp {
             UiAction::Deselect => self.deselect(),
             UiAction::Resize => self.begin_resize(),
             UiAction::CanvasSize => self.open_canvas_size(),
+            UiAction::RotateCw => self.transform_canvas(Document::rotate_90_cw),
+            UiAction::RotateCcw => self.transform_canvas(Document::rotate_90_ccw),
+            UiAction::Rotate180 => self.transform_canvas(Document::rotate_180),
+            UiAction::FlipHorizontal => self.transform_canvas(Document::flip_horizontal),
+            UiAction::FlipVertical => self.transform_canvas(Document::flip_vertical),
             UiAction::ZoomIn => {
                 let viewport = self.zoom_viewport(ctx);
                 self.set_zoom_at(self.zoom * 1.25, viewport.center(), viewport);
@@ -957,6 +995,14 @@ impl PaintApp {
                 && hit(Modifiers::NONE, Key::Escape))
         {
             *action = Some(UiAction::Deselect);
+        } else if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::R) {
+            *action = Some(UiAction::RotateCcw);
+        } else if hit(Modifiers::COMMAND, Key::R) {
+            *action = Some(UiAction::RotateCw);
+        } else if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::H) {
+            *action = Some(UiAction::FlipHorizontal);
+        } else if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::V) {
+            *action = Some(UiAction::FlipVertical);
         } else if hit(Modifiers::COMMAND | Modifiers::ALT, Key::C) {
             *action = Some(UiAction::CanvasSize);
         } else if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::X) {
@@ -2013,6 +2059,23 @@ impl PaintApp {
         }
     }
 
+    /// Apply a whole-canvas transform as one undoable edit.
+    fn transform_canvas(&mut self, transform: impl FnOnce(&mut Document)) {
+        self.commit_floating();
+        let size_before = self.doc.size();
+        let before = self.doc.clone();
+        transform(&mut self.doc);
+        self.history.record_replace(before, self.doc.clone());
+        self.selection = None;
+        self.texture = None;
+        self.texture_size = [0, 0];
+        if self.doc.size() != size_before {
+            self.fit_pending = true;
+            self.auto_fit = true;
+        }
+        self.dirty = true;
+    }
+
     /// Refit the view when undo or redo restores a differently sized canvas.
     fn refit_if_resized(&mut self) {
         if self.texture_size != [self.doc.width(), self.doc.height()] {
@@ -2636,6 +2699,10 @@ impl PaintApp {
         let select_all = ctx.format_shortcut(&cmd(Key::A));
         let resize = ctx.format_shortcut(&cmd_shift(Key::X));
         let canvas_size = ctx.format_shortcut(&cmd_alt(Key::C));
+        let rotate = ctx.format_shortcut(&cmd(Key::R));
+        let rotate_ccw = ctx.format_shortcut(&cmd_shift(Key::R));
+        let flip_h = ctx.format_shortcut(&cmd_shift(Key::H));
+        let flip_v = ctx.format_shortcut(&cmd_shift(Key::V));
         let editing = [
             ("Undo", undo.as_str()),
             ("Redo", redo.as_str()),
@@ -2644,6 +2711,12 @@ impl PaintApp {
             ("Resize…", resize.as_str()),
             ("Canvas size…", canvas_size.as_str()),
             ("Clear selection / canvas", "Delete"),
+        ];
+        let image = [
+            ("Rotate 90° clockwise", rotate.as_str()),
+            ("Rotate 90° counter-clockwise", rotate_ccw.as_str()),
+            ("Flip horizontal", flip_h.as_str()),
+            ("Flip vertical", flip_v.as_str()),
         ];
         let file = [
             ("New", new.as_str()),
@@ -2699,6 +2772,12 @@ impl PaintApp {
                 right.extend(file.iter().map(|(name, key)| ShortcutLine::Item(name, key)));
                 right.push(ShortcutLine::Heading("VIEW"));
                 right.extend(view.iter().map(|(name, key)| ShortcutLine::Item(name, key)));
+                right.push(ShortcutLine::Heading("IMAGE"));
+                right.extend(
+                    image
+                        .iter()
+                        .map(|(name, key)| ShortcutLine::Item(name, key)),
+                );
 
                 let line_in_grid = |ui: &mut Ui, line: Option<&ShortcutLine<'_>>| match line {
                     Some(ShortcutLine::Heading(title)) => {
@@ -3916,6 +3995,25 @@ mod tests {
             Color32::from_rgb(200, 30, 30),
             "content should keep its position relative to the canvas"
         );
+    }
+
+    #[test]
+    fn rotating_with_the_shortcut_swaps_the_canvas_and_undoes() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().doc.set_pixel(0, 0, Color32::RED);
+        h.run();
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::R);
+        h.run();
+
+        assert_eq!(h.state().doc.size(), (800, 1280));
+        assert_eq!(h.state().doc.pixel(799, 0), Color32::RED);
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(h.state().doc.size(), (1280, 800));
+        assert_eq!(h.state().doc.pixel(0, 0), Color32::RED);
     }
 
     #[test]

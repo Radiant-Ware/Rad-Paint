@@ -295,6 +295,65 @@ impl Document {
         self.mark_all_dirty();
     }
 
+    /// Mirror the canvas left to right.
+    pub fn flip_horizontal(&mut self) {
+        for y in 0..self.height {
+            let row = y * self.width;
+            for x in 0..self.width / 2 {
+                self.pixels.swap(row + x, row + self.width - 1 - x);
+            }
+        }
+        self.mark_all_dirty();
+    }
+
+    /// Mirror the canvas top to bottom.
+    pub fn flip_vertical(&mut self) {
+        for y in 0..self.height / 2 {
+            let top = y * self.width;
+            let bottom = (self.height - 1 - y) * self.width;
+            for x in 0..self.width {
+                self.pixels.swap(top + x, bottom + x);
+            }
+        }
+        self.mark_all_dirty();
+    }
+
+    /// Rotate the canvas a quarter turn clockwise, swapping its dimensions.
+    pub fn rotate_90_cw(&mut self) {
+        let (width, height) = (self.width, self.height);
+        let mut pixels = vec![Color32::TRANSPARENT; width * height];
+        for y in 0..height {
+            for x in 0..width {
+                pixels[x * height + (height - 1 - y)] = self.pixels[y * width + x];
+            }
+        }
+        self.pixels = pixels;
+        self.width = height;
+        self.height = width;
+        self.mark_all_dirty();
+    }
+
+    /// Rotate the canvas a quarter turn counter-clockwise.
+    pub fn rotate_90_ccw(&mut self) {
+        let (width, height) = (self.width, self.height);
+        let mut pixels = vec![Color32::TRANSPARENT; width * height];
+        for y in 0..height {
+            for x in 0..width {
+                pixels[(width - 1 - x) * height + y] = self.pixels[y * width + x];
+            }
+        }
+        self.pixels = pixels;
+        self.width = height;
+        self.height = width;
+        self.mark_all_dirty();
+    }
+
+    /// Rotate the canvas half a turn.
+    pub fn rotate_180(&mut self) {
+        self.pixels.reverse();
+        self.mark_all_dirty();
+    }
+
     /// Save as PNG regardless of the path's extension.
     pub fn save_png(&self, path: impl AsRef<Path>) -> Result<(), ImageError> {
         let buffer =
@@ -371,6 +430,41 @@ mod tests {
         let mut doc = Document::new(4, 4, Color32::WHITE);
         doc.resize_to(RectI::new(2, 2, 2, 2), Color32::BLACK);
         assert_eq!(doc.size(), (4, 4));
+    }
+
+    #[test]
+    fn rotating_a_quarter_turn_swaps_the_dimensions() {
+        let mut doc = Document::new(4, 3, Color32::WHITE);
+        doc.set_pixel(0, 0, Color32::RED);
+        doc.set_pixel(3, 2, Color32::BLUE);
+        doc.rotate_90_cw();
+        assert_eq!(doc.size(), (3, 4));
+        assert_eq!(doc.pixel(2, 0), Color32::RED);
+        assert_eq!(doc.pixel(0, 3), Color32::BLUE);
+    }
+
+    #[test]
+    fn rotating_back_and_forth_restores_the_canvas() {
+        let mut doc = Document::new(5, 3, Color32::WHITE);
+        doc.set_pixel(1, 2, Color32::RED);
+        let before = doc.pixels().to_vec();
+        doc.rotate_90_cw();
+        doc.rotate_90_ccw();
+        assert_eq!(doc.size(), (5, 3));
+        assert_eq!(doc.pixels(), before.as_slice());
+    }
+
+    #[test]
+    fn flipping_mirrors_the_pixels() {
+        let mut doc = Document::new(4, 2, Color32::WHITE);
+        doc.set_pixel(0, 0, Color32::RED);
+        doc.flip_horizontal();
+        assert_eq!(doc.pixel(3, 0), Color32::RED);
+        assert_eq!(doc.pixel(0, 0), Color32::WHITE);
+        doc.flip_vertical();
+        assert_eq!(doc.pixel(3, 1), Color32::RED);
+        doc.rotate_180();
+        assert_eq!(doc.pixel(0, 0), Color32::RED);
     }
 
     #[test]
