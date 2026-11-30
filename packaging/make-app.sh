@@ -34,7 +34,7 @@ codesign --force --sign - "$appdir" 2>/dev/null \
     || echo "ad-hoc signing skipped" >&2
 
 rm -f "$zip"
-ditto -c -k --keepParent "$appdir" "$zip"
+ditto -c -k --norsrc --noextattr --keepParent "$appdir" "$zip"
 
 echo "wrote $appdir"
 echo "wrote $zip"
