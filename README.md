@@ -163,14 +163,14 @@ The theme preference is written immediately to the platform config directory:
 
 The file is a plain `theme=light`, `theme=dark` or `theme=system` line.
 
-## Not in 0.1
+## Roadmap
 
-Text is rasterised rather than kept as an editable layer, and a curve has a
-single bend rather than editable control points. Selection can lift, move, copy,
-cut and clear pixels and the canvas can be resized, rotated and flipped, but
-painting is not clipped to a selection and lifted pixels cannot be rotated or
-scaled on their own. The toolbar is deliberately small and the file format
-is PNG, so there is no proprietary project file to keep in sync.
+Rad Paint 1.0 is feature-complete against the 0.1 goals. What is deliberately
+left out lives in [ROADMAP.md](ROADMAP.md): text is rasterised rather than an
+editable layer, a curve has a single bend, painting is not clipped to a
+selection, and lifted pixels cannot be scaled or rotated on their own. The
+toolbar is deliberately small and the file format is PNG, so there is no
+proprietary project file to keep in sync.
 
 ## License
 

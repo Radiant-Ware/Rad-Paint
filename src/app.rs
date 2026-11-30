@@ -3268,7 +3268,8 @@ impl PaintApp {
                 ui.label("A fast, friendly paint program for Windows, macOS and Linux.");
                 ui.add_space(6.0);
                 for line in [
-                    "Soft and crisp brushes, shapes, flood fill and airbrush",
+                    "Twelve tools, from a soft brush to curves and text",
+                    "Select, move, resize, rotate, flip and paste on a floating layer",
                     "Region-based undo, bounded by memory",
                     "PNG, JPEG, GIF, BMP and WebP import; PNG export",
                     "Zoom from 2% to 1200%, with a pixel grid up close",
