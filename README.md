@@ -14,8 +14,10 @@ Windows, macOS and Linux through [`eframe`](https://github.com/emilk/egui) and
   those pixels; the canvas underneath stays intact while the selection floats
   and is only replaced when you deselect. `Delete` fills the selection with the
   background (secondary) color, `Ctrl+A` selects everything and `Esc` deselects.
-- **Crop**: shrink the canvas to the selection with `Ctrl+Shift+X`. The crop is
-  one undo step, even though it changes the canvas size.
+- **Crop**: `Ctrl+Shift+X` shows a crop box with eight handles, seeded from the
+  selection or the whole canvas. Drag it into place, then press `Enter` to crop
+  (`Esc` cancels). The crop is one undo step, even though it changes the canvas
+  size.
 - **Real paint behaviour**: secondary-color drawing with the right mouse
   button (and right-click on a palette swatch), shift-constrained lines and
   shapes, adjustable fill tolerance, and soft brush edges that do not turn into
@@ -70,7 +72,7 @@ platform-specific code is used.
 | Pixel grid | `G` |
 | Clear selection or canvas (fills with the background color) | `Delete` |
 | Select all / deselect | `Ctrl+A` / `Ctrl+D` or `Esc` |
-| Crop to selection | `Ctrl+Shift+X` |
+| Crop (handles, then `Enter`) | `Ctrl+Shift+X` |
 | Shortcuts dialog | `F1` |
 
 On macOS, `Command` replaces `Ctrl`. Tool keys are `M` (select), `P` (pencil),
@@ -113,13 +115,13 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-The suite has 52 tests covering the raster algorithms (line width, soft
+The suite has 55 tests covering the raster algorithms (line width, soft
 falloff, flood-fill boundaries and tolerance, ellipse geometry, diff bounds),
 document import/export, bounded undo/redo (including size-changing crops), real
 pointer painting and undo, shape and fill workflows, selection (marquee, lift,
-move, commit, clear, deselect), cropping, zoom shortcuts, the new-canvas dialog,
-and headless UI snapshots for light, dark, dialogs, a painted gallery, an active
-marquee and a floating selection.
+move, commit, clear, deselect), the crop box and its handles, zoom shortcuts,
+the new-canvas dialog, and headless UI snapshots for light, dark, dialogs, a
+painted gallery, an active marquee, a floating selection and crop mode.
 
 Snapshots live in `tests/snapshots/` and need a working wgpu adapter (the
 standard software fallbacks work). Update them intentionally:

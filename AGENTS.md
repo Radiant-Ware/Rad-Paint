@@ -36,11 +36,12 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-- 52 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
+- 55 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
   falloff, flood-fill boundary and tolerance, ellipse geometry, diff bounds),
-  `history.rs` 7, `document.rs` 7, `app.rs` 27 (state, real pointer painting and
-  undo, shape and fill workflows, selection marquee/lift/move/commit, crop, zoom
-  shortcuts, dialogs, UI snapshots). `tests/` holds only `tests/snapshots/`.
+  `history.rs` 7, `document.rs` 7, `app.rs` 30 (state, real pointer painting and
+  undo, shape and fill workflows, selection marquee/lift/move/commit, crop box
+  and handles, zoom shortcuts, dialogs, UI snapshots). `tests/` holds only
+  `tests/snapshots/`.
 - UI tests drive the real `PaintApp::show` through an `egui_kittest::Harness`
   (`harness()` / `harness_sized()` in `app.rs`), so new UI behaviour is tested
   by stepping the actual interface, not by calling internals behind it.
