@@ -455,7 +455,7 @@ impl PaintApp {
                     *action = Some(UiAction::Copy);
                     ui.close();
                 }
-                if menu_entry(ui, "Paste", Some(cmd(Key::V)), true) {
+                if menu_entry(ui, "Paste", Some(cmd(Key::V)), self.resize.is_none()) {
                     *action = Some(UiAction::Paste);
                     ui.close();
                 }
@@ -2102,6 +2102,9 @@ impl PaintApp {
 
     /// Float an image from the clipboard so it can be placed before it lands.
     fn paste_image(&mut self, width: usize, height: usize, rgba: &[u8]) {
+        if self.resize.is_some() {
+            return;
+        }
         if width == 0
             || height == 0
             || width > MAX_DIMENSION
@@ -2131,6 +2134,8 @@ impl PaintApp {
         });
         self.float_texture = None;
         self.selection = Some(rect);
+        // Arm the tool that can drag the paste into place.
+        self.tool = Tool::Select;
         self.dirty = true;
         self.toast("Pasted — drag to place, deselect to commit".to_owned());
     }
@@ -4225,6 +4230,36 @@ mod tests {
             toast.as_deref(),
             Some("Could not copy: nothing is selected")
         );
+    }
+
+    #[test]
+    fn pasting_switches_to_the_select_tool_so_it_can_be_moved() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Brush;
+        let mut rgba = Vec::new();
+        for _ in 0..16 {
+            rgba.extend_from_slice(&[255, 0, 0, 255]);
+        }
+        h.state_mut().paste_image(4, 4, &rgba);
+        h.run();
+        assert_eq!(
+            h.state().tool,
+            Tool::Select,
+            "pasting should arm the select tool"
+        );
+
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let zoom = h.state().zoom;
+        let before = h.state().selection.expect("the paste should be selected");
+        let start = canvas.center();
+        pointer_drag(&mut h, start, start + vec2(60.0, 0.0));
+        h.run();
+        let after = h.state().selection.expect("the selection should move");
+        assert_eq!(after.x0 - before.x0, (60.0 / zoom).round() as i32);
     }
 
     #[test]
