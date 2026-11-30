@@ -36,11 +36,11 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-- 40 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
+- 47 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
   falloff, flood-fill boundary and tolerance, ellipse geometry, diff bounds),
-  `history.rs` 5, `document.rs` 5, `app.rs` 19 (state, real pointer painting and
-  undo, shape and fill workflows, selection marquee/move/clear, zoom shortcuts,
-  dialogs, UI snapshots). `tests/` holds only `tests/snapshots/`.
+  `history.rs` 5, `document.rs` 5, `app.rs` 26 (state, real pointer painting and
+  undo, shape and fill workflows, selection marquee/lift/move/commit, zoom
+  shortcuts, dialogs, UI snapshots). `tests/` holds only `tests/snapshots/`.
 - UI tests drive the real `PaintApp::show` through an `egui_kittest::Harness`
   (`harness()` / `harness_sized()` in `app.rs`), so new UI behaviour is tested
   by stepping the actual interface, not by calling internals behind it.
@@ -67,9 +67,9 @@ cargo clippy --all-targets -- -D warnings
   (96 MB / 256 edits by default), and the bookkeeping that keeps them cropped.
 - `src/geom.rs` — geometry helpers shared by `paint` and `app`.
 - `src/app.rs` — `PaintApp`: immediate-mode UI, canvas transform, input mapping,
-  selection state and its marquee, dialogs, file workflows, theme persistence,
-  and the UI tests. The largest module (~3.3k lines); the canvas transform and
-  zoom live here, not in `paint`.
+  selection state, the floating lift and its marquee, dialogs, file workflows,
+  theme persistence, and the UI tests. The largest module (~3.8k lines); the
+  canvas transform and zoom live here, not in `paint`.
 - `src/icons.rs`, `src/theme.rs`, `src/tools.rs` — hand-drawn vector icons and
   the app mark, the light/dark palette and egui styling, and tool metadata with
   shortcuts and hints.

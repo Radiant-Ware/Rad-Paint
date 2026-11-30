@@ -10,9 +10,10 @@ Windows, macOS and Linux through [`eframe`](https://github.com/emilk/egui) and
 
 - **Ten tools**: rectangular select, pencil, soft brush, eraser, line,
   rectangle, ellipse, flood fill, eyedropper and airbrush.
-- **Rectangular selection**: drag a marquee, drag inside it to move those
-  pixels, `Delete` to fill them with the background (secondary) color, `Ctrl+A`
-  to select everything and `Esc` to drop the marquee.
+- **Rectangular selection**: drag a marquee, drag inside it to lift and move
+  those pixels; the canvas underneath stays intact while the selection floats
+  and is only replaced when you deselect. `Delete` fills the selection with the
+  background (secondary) color, `Ctrl+A` selects everything and `Esc` deselects.
 - **Real paint behaviour**: secondary-color drawing with the right mouse
   button (and right-click on a palette swatch), shift-constrained lines and
   shapes, adjustable fill tolerance, and soft brush edges that do not turn into
@@ -81,7 +82,8 @@ On macOS, `Command` replaces `Ctrl`. Tool keys are `M` (select), `P` (pencil),
 - `src/history.rs` — a bounded undo/redo stack of cropped `before`/`after`
   regions.
 - `src/app.rs` — the immediate-mode UI, canvas transform, input handling,
-  selection state and its marquee, dialogs and file workflows.
+  selection state, the floating lift and its marquee, dialogs and file
+  workflows.
 - `src/icons.rs` — hand-drawn vector tool icons and the app mark.
 - `src/theme.rs` — the light/dark palette and egui styling.
 - `src/tools.rs` — tool metadata, shortcuts and hints.
@@ -107,12 +109,12 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-The suite has 40 tests covering the raster algorithms (line width, soft
+The suite has 47 tests covering the raster algorithms (line width, soft
 falloff, flood-fill boundaries and tolerance, ellipse geometry, diff bounds),
 document import/export, bounded undo/redo, real pointer painting and undo, shape
-and fill workflows, selection (marquee, move, clear, deselect), zoom shortcuts,
-the new-canvas dialog, and headless UI snapshots for light, dark, dialogs, a
-painted gallery and an active marquee.
+and fill workflows, selection (marquee, lift, move, commit, clear, deselect),
+zoom shortcuts, the new-canvas dialog, and headless UI snapshots for light,
+dark, dialogs, a painted gallery, an active marquee and a floating selection.
 
 Snapshots live in `tests/snapshots/` and need a working wgpu adapter (the
 standard software fallbacks work). Update them intentionally:
@@ -134,9 +136,10 @@ The file is a plain `theme=light`, `theme=dark` or `theme=system` line.
 ## Not in 0.1
 
 Clipboard interop, text layers and curved lines are not implemented yet.
-Selection can move and clear pixels, but it does not crop the canvas, clip
-painting, or keep a floating transform. The toolbar is deliberately small and
-the file format is PNG, so there is no proprietary project file to keep in sync.
+Selection can lift, move and clear pixels, but it does not crop the canvas, clip
+painting, or rotate and scale the lifted pixels. The toolbar is deliberately
+small and the file format is PNG, so there is no proprietary project file to
+keep in sync.
 
 ## License
 

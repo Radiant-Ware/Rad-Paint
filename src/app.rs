@@ -83,13 +83,19 @@ struct ActiveEdit {
     current: Pos2,
 }
 
-/// Pixels lifted out of the canvas while a selection is being moved.
+/// Pixels lifted out of the canvas. They are drawn above the canvas and only
+/// stamped into it when the selection is committed, so moving them leaves the
+/// canvas underneath intact until then.
 struct Floating {
+    /// Where the lifted pixels currently sit.
     rect: RectI,
+    /// Where they were lifted from, filled with `background`.
+    source: RectI,
     pixels: Vec<Color32>,
-    /// The background color the hole was cut with, kept so every repaint of the
-    /// hole matches even if the palette changes mid-drag.
-    background: Color32,
+    /// The canvas before the lift, for committing or cancelling.
+    before: Vec<Color32>,
+    /// Whether the canvas was already modified when the lift happened.
+    was_dirty: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,12 +109,9 @@ struct SelectionDrag {
     kind: SelectionDragKind,
     /// Where the pointer went down, in image space.
     anchor: Pos2,
-    /// The selection when the drag began; empty for a brand-new marquee.
-    original: RectI,
-    /// The lifted pixels, present only while moving.
-    floating: Option<Floating>,
-    /// The canvas as it was before the move, for undo and for repainting.
-    before: Option<Vec<Color32>>,
+    /// The rect the drag started from: empty for a marquee, the selection (or
+    /// the floating rect) for a move.
+    origin: RectI,
 }
 
 struct PanDrag {
@@ -166,6 +169,8 @@ pub struct PaintApp {
     active: Option<ActiveEdit>,
     selection: Option<RectI>,
     selection_drag: Option<SelectionDrag>,
+    floating: Option<Floating>,
+    float_texture: Option<TextureHandle>,
     pan_drag: Option<PanDrag>,
     rng: Rng,
 
@@ -223,6 +228,8 @@ impl PaintApp {
             active: None,
             selection: None,
             selection_drag: None,
+            floating: None,
+            float_texture: None,
             pan_drag: None,
             rng: Rng::new(0x9E37_79B9_7F4A_7C15),
 
@@ -574,6 +581,7 @@ impl PaintApp {
                         let response =
                             icons::icon_button(ui, tool.icon(), self.tool == tool, true, &tooltip);
                         if response.clicked() {
+                            self.commit_floating();
                             self.tool = tool;
                         }
                         if index % 2 == 1 {
@@ -769,19 +777,18 @@ impl PaintApp {
             }
             UiAction::Quit => self.request_action(PendingAction::Quit, ctx),
             UiAction::Undo => {
-                if self.selection_drag.is_some() {
+                if self.floating.is_some() || self.selection_drag.is_some() {
+                    // Undo the pending move rather than the edit before it.
                     self.cancel_selection();
-                }
-                if self.history.undo(&mut self.doc) {
+                } else if self.history.undo(&mut self.doc) {
                     self.dirty = true;
                     self.pointer_image = None;
                 }
             }
             UiAction::Redo => {
-                if self.selection_drag.is_some() {
+                if self.floating.is_some() || self.selection_drag.is_some() {
                     self.cancel_selection();
-                }
-                if self.history.redo(&mut self.doc) {
+                } else if self.history.redo(&mut self.doc) {
                     self.dirty = true;
                     self.pointer_image = None;
                 }
@@ -889,6 +896,7 @@ impl PaintApp {
         } else {
             for tool in Tool::ALL {
                 if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, tool.shortcut())) {
+                    self.commit_floating();
                     self.tool = tool;
                     break;
                 }
@@ -1050,6 +1058,7 @@ impl PaintApp {
 
         self.handle_canvas_input(&ctx, &response, viewport, canvas_rect, origin);
         self.ensure_texture(&ctx);
+        self.ensure_float_texture(&ctx);
 
         painter.rect_filled(viewport, CornerRadius::ZERO, theme::desk(&ctx));
 
@@ -1075,6 +1084,29 @@ impl PaintApp {
             Stroke::new(1.0, theme::border(&ctx)),
             StrokeKind::Outside,
         );
+
+        // The floating selection rides above the canvas: what is underneath it
+        // stays untouched until the selection is committed.
+        if let (Some(float), Some(texture)) = (&self.floating, &self.float_texture) {
+            let rect = Rect::from_min_max(
+                origin
+                    + vec2(
+                        float.rect.x0 as f32 * self.zoom,
+                        float.rect.y0 as f32 * self.zoom,
+                    ),
+                origin
+                    + vec2(
+                        float.rect.x1 as f32 * self.zoom,
+                        float.rect.y1 as f32 * self.zoom,
+                    ),
+            );
+            painter.image(
+                texture.id(),
+                rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
 
         if self.show_grid && self.zoom >= 8.0 {
             self.paint_pixel_grid(&painter, canvas_rect, viewport, origin);
@@ -1154,6 +1186,29 @@ impl PaintApp {
                 );
             }
         }
+    }
+
+    fn ensure_float_texture(&mut self, ctx: &egui::Context) {
+        const TEXTURE_OPTIONS: TextureOptions = TextureOptions {
+            magnification: egui::TextureFilter::Nearest,
+            minification: egui::TextureFilter::Linear,
+            wrap_mode: egui::TextureWrapMode::ClampToEdge,
+            mipmap_mode: None,
+        };
+        let Some(float) = &self.floating else {
+            self.float_texture = None;
+            return;
+        };
+        let size = [float.rect.width() as usize, float.rect.height() as usize];
+        if self
+            .float_texture
+            .as_ref()
+            .is_some_and(|texture| texture.size() == size)
+        {
+            return;
+        }
+        let image = ColorImage::new(size, float.pixels.clone());
+        self.float_texture = Some(ctx.load_texture("rad-paint-floating", image, TEXTURE_OPTIONS));
     }
 
     fn handle_canvas_input(
@@ -1349,6 +1404,7 @@ impl PaintApp {
     }
 
     fn begin_active(&mut self, button: egui::PointerButton, pos: Pos2) {
+        self.commit_floating();
         let tool = self.tool;
         let stroke_color = if tool == Tool::Eraser {
             self.secondary
@@ -1495,20 +1551,22 @@ impl PaintApp {
         if button != egui::PointerButton::Primary {
             return;
         }
-        if let Some(sel) = self
+        let hit = self
             .selection
-            .filter(|sel| sel.contains(pos.x.floor() as i32, pos.y.floor() as i32))
-        {
+            .filter(|sel| sel.contains(pos.x.floor() as i32, pos.y.floor() as i32));
+        if let Some(sel) = hit {
             // A move only lifts the pixels once the pointer actually moves, so
             // a plain click neither cuts the canvas nor flashes it white.
             self.selection_drag = Some(SelectionDrag {
                 kind: SelectionDragKind::Move,
                 anchor: pos,
-                original: sel,
-                floating: None,
-                before: None,
+                origin: sel,
             });
             return;
+        }
+        // Pressing outside commits a floating selection before a new one starts.
+        if self.floating.is_some() {
+            self.commit_floating();
         }
         let empty = RectI::new(
             pos.x.round() as i32,
@@ -1520,18 +1578,16 @@ impl PaintApp {
         self.selection_drag = Some(SelectionDrag {
             kind: SelectionDragKind::Marquee,
             anchor: pos,
-            original: RectI::ZERO,
-            floating: None,
-            before: None,
+            origin: RectI::ZERO,
         });
     }
 
     fn update_selection(&mut self, pos: Pos2) {
-        let Some(drag) = &mut self.selection_drag else {
+        let Some(drag) = &self.selection_drag else {
             return;
         };
-        if drag.kind == SelectionDragKind::Marquee {
-            let anchor = drag.anchor;
+        let (kind, anchor, origin) = (drag.kind, drag.anchor, drag.origin);
+        if kind == SelectionDragKind::Marquee {
             self.selection = Some(
                 RectI::from_bounds(
                     anchor.x.min(pos.x),
@@ -1544,108 +1600,112 @@ impl PaintApp {
             return;
         }
 
-        let dx = (pos.x - drag.anchor.x).round() as i32;
-        let dy = (pos.y - drag.anchor.y).round() as i32;
-        let dx = dx.clamp(
-            -drag.original.x0,
-            self.doc.width() as i32 - drag.original.x1,
-        );
-        let dy = dy.clamp(
-            -drag.original.y0,
-            self.doc.height() as i32 - drag.original.y1,
-        );
+        let dx = (pos.x - anchor.x).round() as i32;
+        let dy = (pos.y - anchor.y).round() as i32;
+        let dx = dx.clamp(-origin.x0, self.doc.width() as i32 - origin.x1);
+        let dy = dy.clamp(-origin.y0, self.doc.height() as i32 - origin.y1);
         let rect = RectI::new(
-            drag.original.x0 + dx,
-            drag.original.y0 + dy,
-            drag.original.x1 + dx,
-            drag.original.y1 + dy,
+            origin.x0 + dx,
+            origin.y0 + dy,
+            origin.x1 + dx,
+            origin.y1 + dy,
         );
-
-        if drag.floating.is_none() {
+        if self.floating.is_none() {
             // Still a click rather than a move: leave the canvas alone.
-            if rect == drag.original {
+            if rect == origin {
                 return;
             }
-            let before = self.doc.pixels().to_vec();
-            let pixels = self.doc.region(drag.original);
-            let background = self.secondary;
-            self.doc.fill_rect(drag.original, background);
-            drag.floating = Some(Floating {
-                rect: drag.original,
-                pixels,
-                background,
-            });
-            drag.before = Some(before);
+            self.lift_selection(origin);
         }
-
-        let floating = drag.floating.as_mut().expect("lifted just above");
-        if rect == floating.rect {
+        let Some(float) = &mut self.floating else {
             return;
-        }
-        // Repaint the area the pixels have touched from the pristine snapshot,
-        // then lay them down in their new place.
-        let dirty = floating.rect.union(rect);
-        let before = drag
-            .before
-            .as_ref()
-            .expect("a lifted selection keeps its snapshot");
-        let restored = region_from(before, self.doc.width(), dirty);
-        self.doc.replace_region(dirty, &restored);
-        // The snapshot predates the cut, so restore the hole before laying the
-        // pixels back down.
-        self.doc.fill_rect(drag.original, floating.background);
-        self.doc.replace_region(rect, &floating.pixels);
-        floating.rect = rect;
+        };
+        float.rect = rect;
         self.selection = Some(rect);
+    }
+
+    /// Cut the selected pixels out of the canvas so they can float above it.
+    fn lift_selection(&mut self, sel: RectI) {
+        let before = self.doc.pixels().to_vec();
+        let pixels = self.doc.region(sel);
+        let background = self.secondary;
+        self.doc.fill_rect(sel, background);
+        self.floating = Some(Floating {
+            rect: sel,
+            source: sel,
+            pixels,
+            before,
+            was_dirty: self.dirty,
+        });
+        self.dirty = true;
+        self.float_texture = None;
+    }
+
+    /// Stamp the floating pixels into the canvas as one undoable edit.
+    fn commit_floating(&mut self) {
+        let Some(float) = self.floating.take() else {
+            return;
+        };
+        self.float_texture = None;
+        self.doc.replace_region(float.rect, &float.pixels);
+        if self.history.record(&mut self.doc, &float.before) {
+            self.dirty = true;
+        }
+    }
+
+    /// Throw the floating pixels away, leaving the hole they were cut from.
+    fn delete_floating(&mut self) -> bool {
+        let Some(float) = self.floating.take() else {
+            return false;
+        };
+        self.float_texture = None;
+        if self.history.record(&mut self.doc, &float.before) {
+            self.dirty = true;
+        }
+        true
     }
 
     fn finish_selection(&mut self) {
         let Some(drag) = self.selection_drag.take() else {
             return;
         };
-        match drag.kind {
-            SelectionDragKind::Move => {
-                if let Some(before) = drag.before
-                    && self.history.record(&mut self.doc, &before)
-                {
-                    self.dirty = true;
-                }
-            }
-            // A click without a drag leaves an empty marquee behind: deselect.
-            SelectionDragKind::Marquee => {
-                if self
-                    .selection
-                    .is_some_and(|sel| sel.width() < 2 || sel.height() < 2)
-                {
-                    self.selection = None;
-                }
-            }
+        // A click without a drag leaves an empty marquee behind: deselect.
+        if drag.kind == SelectionDragKind::Marquee
+            && self
+                .selection
+                .is_some_and(|sel| sel.width() < 2 || sel.height() < 2)
+        {
+            self.selection = None;
         }
+        // A move stays floating: the canvas under it is only replaced when the
+        // selection is committed.
     }
 
     fn cancel_selection(&mut self) {
-        let Some(drag) = self.selection_drag.take() else {
+        self.selection_drag = None;
+        let Some(float) = self.floating.take() else {
+            self.selection = None;
             return;
         };
-        if let (Some(floating), Some(before)) = (drag.floating, drag.before) {
-            let area = floating.rect.union(drag.original);
-            let restored = region_from(&before, self.doc.width(), area);
-            self.doc.replace_region(area, &restored);
-        }
-        self.selection = match drag.kind {
-            SelectionDragKind::Move => Some(drag.original),
-            SelectionDragKind::Marquee => None,
-        };
+        self.float_texture = None;
+        let area = float.rect.union(float.source);
+        let restored = region_from(&float.before, self.doc.width(), area);
+        self.doc.replace_region(area, &restored);
+        self.dirty = float.was_dirty;
+        self.selection = Some(float.source);
     }
 
     fn deselect(&mut self) {
-        if self.selection_drag.is_some() {
-            self.cancel_selection();
-        }
+        self.selection_drag = None;
+        self.commit_floating();
         self.selection = None;
     }
 
     fn clear_selection(&mut self) {
+        if self.delete_floating() {
+            self.selection = None;
+            return;
+        }
         let Some(sel) = self.selection else {
             return;
         };
@@ -1680,6 +1740,7 @@ impl PaintApp {
     }
 
     fn fill_at(&mut self, pos: Pos2, button: egui::PointerButton) {
+        self.commit_floating();
         let color = if button == egui::PointerButton::Primary {
             self.primary
         } else {
@@ -2343,6 +2404,8 @@ impl PaintApp {
             path
         };
         let path = normalize_png_path(path);
+        // A floating selection is part of what the user sees: stamp it first.
+        self.commit_floating();
         match self.doc.save_png(&path) {
             Ok(()) => {
                 let name = path
@@ -2375,6 +2438,8 @@ impl PaintApp {
                 self.active = None;
                 self.selection = None;
                 self.selection_drag = None;
+                self.floating = None;
+                self.float_texture = None;
                 self.pan_drag = None;
                 self.pointer_image = None;
                 self.zoom = 1.0;
@@ -2408,6 +2473,8 @@ impl PaintApp {
         self.active = None;
         self.selection = None;
         self.selection_drag = None;
+        self.floating = None;
+        self.float_texture = None;
         self.pan_drag = None;
         self.pointer_image = None;
         self.file_path = None;
@@ -2925,6 +2992,9 @@ mod tests {
         let shift = 60.0;
         pointer_drag(&mut h, start, start + vec2(shift, 0.0));
         h.run();
+        // A move is only stamped into the canvas when the selection is committed.
+        h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+        h.run();
         let after = ink_bounds(h.state()).expect("the pixels should still be there");
         let dx = (shift / zoom).round() as i32;
         assert_eq!(after.x0 - before.x0, dx, "{before:?} -> {after:?}");
@@ -3103,6 +3173,105 @@ mod tests {
     }
 
     #[test]
+    fn clicking_outside_commits_the_floating_selection() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Brush;
+        h.state_mut().brush_size = 12.0;
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let zoom = h.state().zoom;
+        let start = canvas.center();
+        pointer_drag(&mut h, start, start + vec2(6.0, 0.0));
+        h.run();
+        let before = ink_bounds(h.state()).expect("the stroke should paint something");
+
+        drag_selection(&mut h, start - vec2(30.0, 30.0), start + vec2(30.0, 30.0));
+        let shift = 60.0;
+        pointer_drag(&mut h, start, start + vec2(shift, 0.0));
+        h.run();
+
+        pointer_click(&mut h, canvas.min + vec2(20.0, 20.0));
+        h.run();
+        assert!(
+            h.state().selection.is_none(),
+            "clicking outside should deselect"
+        );
+        let after = ink_bounds(h.state()).expect("the pixels should be stamped");
+        let dx = (shift / zoom).round() as i32;
+        assert_eq!(after.x0 - before.x0, dx, "{before:?} -> {after:?}");
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(
+            ink_bounds(h.state()),
+            Some(before),
+            "one undo should restore the canvas"
+        );
+    }
+
+    #[test]
+    fn a_floating_selection_leaves_the_canvas_beneath_it_alone() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Brush;
+        h.state_mut().brush_size = 16.0;
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let zoom = h.state().zoom;
+        let screen = |x: f32, y: f32| canvas.min + vec2(x, y) * zoom;
+        let red = Color32::from_rgb(220, 40, 40);
+        let blue = Color32::from_rgb(40, 80, 220);
+
+        h.state_mut().primary = red;
+        pointer_drag(&mut h, screen(180.0, 400.0), screen(220.0, 400.0));
+        h.state_mut().primary = blue;
+        pointer_drag(&mut h, screen(380.0, 400.0), screen(420.0, 400.0));
+        h.run();
+        assert_eq!(h.state().doc.pixel(400, 400), blue);
+
+        drag_selection(&mut h, screen(160.0, 370.0), screen(240.0, 430.0));
+        pointer_drag(&mut h, screen(200.0, 400.0), screen(400.0, 400.0));
+        h.run();
+
+        assert_eq!(
+            h.state().doc.pixel(400, 400),
+            blue,
+            "the canvas under a floating selection must stay intact"
+        );
+        assert_eq!(
+            h.state().doc.pixel(200, 400),
+            Color32::WHITE,
+            "the source is cut to the background color when the pixels lift"
+        );
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+        h.run();
+        assert_eq!(
+            h.state().doc.pixel(400, 400),
+            red,
+            "committing the selection stamps it over the canvas"
+        );
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(
+            h.state().doc.pixel(400, 400),
+            blue,
+            "one undo restores the overwritten canvas"
+        );
+        assert_eq!(
+            h.state().doc.pixel(200, 400),
+            red,
+            "and puts the lifted pixels back"
+        );
+    }
+
+    #[test]
     fn escaping_a_move_puts_the_pixels_back() {
         let mut h = harness();
         h.run();
@@ -3193,6 +3362,25 @@ mod tests {
         h.event(Event::PointerGone);
         h.run();
         h.snapshot("selection");
+    }
+
+    #[test]
+    fn floating_selection_snapshot() {
+        let mut h = harness();
+        h.run();
+        demo_art(h.state_mut());
+        h.run();
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let from = canvas.min + canvas.size() * vec2(0.30, 0.28);
+        let to = canvas.min + canvas.size() * vec2(0.56, 0.56);
+        drag_selection(&mut h, from, to);
+        pointer_drag(&mut h, from + vec2(40.0, 40.0), from + vec2(300.0, 180.0));
+        h.event(Event::PointerGone);
+        h.run();
+        h.snapshot("floating_selection");
     }
 
     #[test]
