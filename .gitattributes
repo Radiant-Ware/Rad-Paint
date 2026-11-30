@@ -1,0 +1,6 @@
+# Everything in this repository is LF, in the index, the worktree and on every
+# platform. See the line-endings gotcha in AGENTS.md.
+* text=auto eol=lf
+
+# Binary assets git must never normalise.
+*.png binary
