@@ -91,7 +91,8 @@ cargo clippy --all-targets -- -D warnings
 - `build.rs` embeds the Windows icon and version resource from
   `packaging/rad-paint.ico` (a Windows-only build dependency, `winresource`).
   `cargo run --example icon` regenerates the .ico from `app_icon_at` in
-  `app.rs`, so the window icon and the executable's icon are one drawing.
+  `app.rs` and `cargo run --example iconset` writes the macOS .iconset, so every
+  icon is one drawing.
   `tests/snapshots/*.png` and that .ico are the only generated files in the
   tree, and they change only on purpose.
 

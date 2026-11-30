@@ -35,9 +35,9 @@ Nothing here is scheduled.
 
 - **Linux packaging.** `packaging/` now holds a `.desktop` entry, a vector icon
   and an `appimagetool` script; a Flatpak recipe and a real-desktop test remain.
-- **macOS packaging.** An app bundle (`Info.plist` and icon) built on a Mac.
-  Windows has its icon, version resource, portable zip and MSI installer;
-  Authenticode signing is still to do.
+- **Signing and notarisation.** The macOS bundle is ad-hoc signed and the MSI is
+  unsigned; a release needs a Developer ID signature plus notarisation, and
+  Authenticode for the Windows packages.
 - **Wayland verification.** The clipboard enables arboard's
   `wayland-data-control`, but this has only been built on Windows.
 - **Snapshot coverage in CI.** CI runs the non-snapshot tests on a spindle; the

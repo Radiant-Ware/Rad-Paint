@@ -193,7 +193,10 @@ Two Windows packages come from that binary:
   needs WiX 5 (`dotnet tool install --global wix --version 5.0.2`); WiX 7 is not
   used because it requires accepting its Open Source Maintenance Fee EULA.
 
-macOS still needs an app bundle, which is tracked in [ROADMAP.md](ROADMAP.md).
+On macOS, `packaging/make-app.sh` builds `Rad Paint.app` (ad-hoc signed) and a
+zip of it under `target/macos/`, using `packaging/Info.plist` and an `.icns`
+generated from the same mark. A release still needs a Developer ID signature and
+notarisation.
 
 ## Roadmap
 

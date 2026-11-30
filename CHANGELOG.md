@@ -36,6 +36,7 @@ First release: the features the 0.1 README deferred are all in.
 - The Windows build embeds the app icon and version metadata;
   `packaging/make-zip.ps1` builds a portable zip and
   `packaging/make-msi.ps1` an MSI installer (WiX 5).
+- `packaging/make-app.sh` builds a macOS `.app` bundle and zip.
 - 79 tests, including headless UI snapshot tests.
 
 ### Notes
