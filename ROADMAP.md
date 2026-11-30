@@ -39,9 +39,9 @@ Nothing here is scheduled.
   script, which the project currently avoids).
 - **Wayland verification.** The clipboard enables arboard's
   `wayland-data-control`, but this has only been built on Windows.
-- **CI.** A gate running `fmt --check`, `clippy -D warnings` and the tests. The
-  snapshot tests need a wgpu adapter, so CI needs a software Vulkan driver
-  (lavapipe) or must exclude the snapshot tier.
+- **Snapshot coverage in CI.** CI runs the non-snapshot tests on a spindle; the
+  snapshot tier stays local because it needs a wgpu adapter, and its images are
+  rendered on Windows.
 - **Crash/quit edge cases.** A pending floating selection or curve draft is
   discarded on quit; the unsaved-changes prompt covers the document, not those
   drafts.

@@ -135,6 +135,12 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
+CI runs the same gate on Tangled spindles: `.tangled/workflows/ci.yml` checks
+formatting, clippy and the tests on pushes to `dominant`, on pull requests, and
+on manual runs. The snapshot tests are skipped there, because they compare
+pixels rendered by a GPU adapter; run them locally. The repository's spindle is
+selected under **Settings → Pipelines**.
+
 The suite has 79 tests covering the raster algorithms (line width, soft
 falloff, flood-fill boundaries and tolerance, ellipse geometry, diff bounds),
 document import/export, bounded undo/redo (including size-changing resizes),
