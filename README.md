@@ -11,8 +11,8 @@ Windows, macOS and Linux through [`eframe`](https://github.com/emilk/egui) and
 - **Ten tools**: rectangular select, pencil, soft brush, eraser, line,
   rectangle, ellipse, flood fill, eyedropper and airbrush.
 - **Rectangular selection**: drag a marquee, drag inside it to move those
-  pixels, `Delete` to clear them, `Ctrl+A` to select everything and `Esc` to
-  drop the marquee.
+  pixels, `Delete` to fill them with the background (secondary) color, `Ctrl+A`
+  to select everything and `Esc` to drop the marquee.
 - **Real paint behaviour**: secondary-color drawing with the right mouse
   button (and right-click on a palette swatch), shift-constrained lines and
   shapes, adjustable fill tolerance, and soft brush edges that do not turn into

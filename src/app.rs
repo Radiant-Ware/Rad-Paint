@@ -87,6 +87,9 @@ struct ActiveEdit {
 struct Floating {
     rect: RectI,
     pixels: Vec<Color32>,
+    /// The background color the hole was cut with, kept so every repaint of the
+    /// hole matches even if the palette changes mid-drag.
+    background: Color32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1565,10 +1568,12 @@ impl PaintApp {
             }
             let before = self.doc.pixels().to_vec();
             let pixels = self.doc.region(drag.original);
-            self.doc.fill_rect(drag.original, Color32::WHITE);
+            let background = self.secondary;
+            self.doc.fill_rect(drag.original, background);
             drag.floating = Some(Floating {
                 rect: drag.original,
                 pixels,
+                background,
             });
             drag.before = Some(before);
         }
@@ -1588,7 +1593,7 @@ impl PaintApp {
         self.doc.replace_region(dirty, &restored);
         // The snapshot predates the cut, so restore the hole before laying the
         // pixels back down.
-        self.doc.fill_rect(drag.original, Color32::WHITE);
+        self.doc.fill_rect(drag.original, floating.background);
         self.doc.replace_region(rect, &floating.pixels);
         floating.rect = rect;
         self.selection = Some(rect);
@@ -1648,7 +1653,7 @@ impl PaintApp {
             return;
         }
         let before = self.doc.pixels().to_vec();
-        self.doc.fill_rect(sel, Color32::WHITE);
+        self.doc.fill_rect(sel, self.secondary);
         if self.history.record(&mut self.doc, &before) {
             self.dirty = true;
         }
@@ -2990,6 +2995,65 @@ mod tests {
         assert!(
             h.state().selection.is_some(),
             "the marquee should stay after a click"
+        );
+    }
+
+    #[test]
+    fn cutting_a_selection_leaves_the_background_color() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Brush;
+        h.state_mut().brush_size = 12.0;
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let start = canvas.center();
+        pointer_drag(&mut h, start, start + vec2(6.0, 0.0));
+        h.run();
+        let background = Color32::from_rgb(214, 132, 61);
+        h.state_mut().secondary = background;
+
+        let sel = drag_selection(&mut h, start - vec2(30.0, 30.0), start + vec2(30.0, 30.0));
+        pointer_drag(&mut h, start, start + vec2(60.0, 0.0));
+        h.run();
+
+        assert_eq!(
+            h.state().doc.pixel(sel.x0, sel.y0),
+            background,
+            "the vacated area should show the background color"
+        );
+    }
+
+    #[test]
+    fn clearing_a_selection_leaves_the_background_color() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Brush;
+        h.state_mut().brush_size = 12.0;
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let start = canvas.center();
+        pointer_drag(&mut h, start, start + vec2(6.0, 0.0));
+        h.run();
+        let background = Color32::from_rgb(52, 96, 140);
+        h.state_mut().secondary = background;
+        let sel = drag_selection(&mut h, start - vec2(30.0, 30.0), start + vec2(30.0, 30.0));
+
+        h.key_press_modifiers(Modifiers::NONE, Key::Delete);
+        h.run();
+
+        assert_eq!(
+            h.state().doc.pixel(sel.x0 + 1, sel.y0 + 1),
+            background,
+            "clearing a selection should fill it with the background color"
+        );
+        assert_eq!(
+            h.state().doc.pixel(sel.x1 + 5, sel.y0 + 1),
+            Color32::WHITE,
+            "pixels outside the selection must be untouched"
         );
     }
 
