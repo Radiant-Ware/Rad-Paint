@@ -14,6 +14,8 @@ Windows, macOS and Linux through [`eframe`](https://github.com/emilk/egui) and
   those pixels; the canvas underneath stays intact while the selection floats
   and is only replaced when you deselect. `Delete` fills the selection with the
   background (secondary) color, `Ctrl+A` selects everything and `Esc` deselects.
+- **Crop**: shrink the canvas to the selection with `Ctrl+Shift+X`. The crop is
+  one undo step, even though it changes the canvas size.
 - **Real paint behaviour**: secondary-color drawing with the right mouse
   button (and right-click on a palette swatch), shift-constrained lines and
   shapes, adjustable fill tolerance, and soft brush edges that do not turn into
@@ -68,6 +70,7 @@ platform-specific code is used.
 | Pixel grid | `G` |
 | Clear selection or canvas (fills with the background color) | `Delete` |
 | Select all / deselect | `Ctrl+A` / `Ctrl+D` or `Esc` |
+| Crop to selection | `Ctrl+Shift+X` |
 | Shortcuts dialog | `F1` |
 
 On macOS, `Command` replaces `Ctrl`. Tool keys are `M` (select), `P` (pencil),
@@ -80,7 +83,7 @@ On macOS, `Command` replaces `Ctrl`. Tool keys are `M` (select), `P` (pencil),
 - `src/paint.rs` — distance-to-segment brushes, scanline flood fill, shape
   rasterisation, spray, and diff bounds.
 - `src/history.rs` — a bounded undo/redo stack of cropped `before`/`after`
-  regions.
+  regions, plus whole-document entries for size-changing edits.
 - `src/app.rs` — the immediate-mode UI, canvas transform, input handling,
   selection state, the floating lift and its marquee, dialogs and file
   workflows.
@@ -89,7 +92,8 @@ On macOS, `Command` replaces `Ctrl`. Tool keys are `M` (select), `P` (pencil),
 - `src/tools.rs` — tool metadata, shortcuts and hints.
 
 An edit snapshots the canvas once while it is in progress, then commits only
-the changed bounding box into history. A full-canvas 1600×1000 edit costs 8 MB
+the changed bounding box into history; edits that change the canvas size, such
+as a crop, store the whole document instead. A full-canvas 1600×1000 edit costs 8 MB
 while it is happening, but a typical brush stroke costs a few kilobytes in
 history. Soft brushes compute coverage from the distance to each stroke segment
 rather than stamping overlapping circles, so edges stay clean.
@@ -109,12 +113,13 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-The suite has 47 tests covering the raster algorithms (line width, soft
+The suite has 52 tests covering the raster algorithms (line width, soft
 falloff, flood-fill boundaries and tolerance, ellipse geometry, diff bounds),
-document import/export, bounded undo/redo, real pointer painting and undo, shape
-and fill workflows, selection (marquee, lift, move, commit, clear, deselect),
-zoom shortcuts, the new-canvas dialog, and headless UI snapshots for light,
-dark, dialogs, a painted gallery, an active marquee and a floating selection.
+document import/export, bounded undo/redo (including size-changing crops), real
+pointer painting and undo, shape and fill workflows, selection (marquee, lift,
+move, commit, clear, deselect), cropping, zoom shortcuts, the new-canvas dialog,
+and headless UI snapshots for light, dark, dialogs, a painted gallery, an active
+marquee and a floating selection.
 
 Snapshots live in `tests/snapshots/` and need a working wgpu adapter (the
 standard software fallbacks work). Update them intentionally:
@@ -136,10 +141,9 @@ The file is a plain `theme=light`, `theme=dark` or `theme=system` line.
 ## Not in 0.1
 
 Clipboard interop, text layers and curved lines are not implemented yet.
-Selection can lift, move and clear pixels, but it does not crop the canvas, clip
-painting, or rotate and scale the lifted pixels. The toolbar is deliberately
-small and the file format is PNG, so there is no proprietary project file to
-keep in sync.
+Selection can lift, move, crop and clear pixels, but it does not clip painting
+or rotate and scale the lifted pixels. The toolbar is deliberately small and
+the file format is PNG, so there is no proprietary project file to keep in sync.
 
 ## License
 

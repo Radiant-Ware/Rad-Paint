@@ -10,6 +10,48 @@ use egui::Color32;
 
 use crate::{document::Document, geom::RectI, paint::diff_bounds};
 
+/// One step of history: either a region of an unchanged canvas, or a whole
+/// document replacement for edits that change the canvas size (crop).
+#[derive(Clone, Debug)]
+enum Edit {
+    Pixels(Patch),
+    Replace {
+        before: Box<Document>,
+        after: Box<Document>,
+    },
+}
+
+impl Edit {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Pixels(patch) => patch.bytes(),
+            Self::Replace { before, after } => {
+                (before.pixels().len() + after.pixels().len()) * std::mem::size_of::<Color32>()
+            }
+        }
+    }
+
+    fn apply_before(&self, doc: &mut Document) {
+        match self {
+            Self::Pixels(patch) => patch.apply_before(doc),
+            Self::Replace { before, .. } => {
+                *doc = (**before).clone();
+                doc.mark_all_dirty();
+            }
+        }
+    }
+
+    fn apply_after(&self, doc: &mut Document) {
+        match self {
+            Self::Pixels(patch) => patch.apply_after(doc),
+            Self::Replace { after, .. } => {
+                *doc = (**after).clone();
+                doc.mark_all_dirty();
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Patch {
     pub rect: RectI,
@@ -32,8 +74,8 @@ impl Patch {
 }
 
 pub struct History {
-    undo: VecDeque<Patch>,
-    redo: Vec<Patch>,
+    undo: VecDeque<Edit>,
+    redo: Vec<Edit>,
     bytes: usize,
     max_bytes: usize,
     max_actions: usize,
@@ -93,17 +135,36 @@ impl History {
             return false;
         }
 
-        // A new edit invalidates the redo branch.
-        self.bytes -= self.redo.iter().map(Patch::bytes).sum::<usize>();
-        self.redo.clear();
-
         let patch = Patch {
             rect,
             before: region_from(before, doc.width(), rect),
             after: doc.region(rect),
         };
-        self.bytes += patch.bytes();
-        self.undo.push_back(patch);
+        self.push(Edit::Pixels(patch));
+        doc.mark_dirty(rect);
+        true
+    }
+
+    /// Record a whole-document replacement, such as a crop, as one edit.
+    /// Returns false when the two documents are identical.
+    pub fn record_replace(&mut self, before: Document, after: Document) -> bool {
+        if before.size() == after.size() && before.pixels() == after.pixels() {
+            return false;
+        }
+        self.push(Edit::Replace {
+            before: Box::new(before),
+            after: Box::new(after),
+        });
+        true
+    }
+
+    fn push(&mut self, edit: Edit) {
+        // A new edit invalidates the redo branch.
+        self.bytes -= self.redo.iter().map(Edit::bytes).sum::<usize>();
+        self.redo.clear();
+
+        self.bytes += edit.bytes();
+        self.undo.push_back(edit);
         while self.undo.len() > self.max_actions {
             if let Some(removed) = self.undo.pop_front() {
                 self.bytes -= removed.bytes();
@@ -114,25 +175,23 @@ impl History {
                 self.bytes -= removed.bytes();
             }
         }
-        doc.mark_dirty(rect);
-        true
     }
 
     pub fn undo(&mut self, doc: &mut Document) -> bool {
-        let Some(patch) = self.undo.pop_back() else {
+        let Some(edit) = self.undo.pop_back() else {
             return false;
         };
-        patch.apply_before(doc);
-        self.redo.push(patch);
+        edit.apply_before(doc);
+        self.redo.push(edit);
         true
     }
 
     pub fn redo(&mut self, doc: &mut Document) -> bool {
-        let Some(patch) = self.redo.pop() else {
+        let Some(edit) = self.redo.pop() else {
             return false;
         };
-        patch.apply_after(doc);
-        self.undo.push_back(patch);
+        edit.apply_after(doc);
+        self.undo.push_back(edit);
         true
     }
 }
@@ -218,6 +277,35 @@ mod tests {
         }
         assert!(history.undo_len() < 10);
         assert!(history.bytes() <= 8 * 4 * 2 + 8);
+    }
+
+    #[test]
+    fn replacing_the_document_is_undoable() {
+        let mut doc = Document::new(40, 30, Color32::WHITE);
+        doc.set_pixel(10, 10, Color32::BLACK);
+        let mut history = History::default();
+        let before = doc.clone();
+
+        doc.crop_to(RectI::new(5, 5, 25, 20));
+        assert!(history.record_replace(before, doc.clone()));
+        assert_eq!(doc.size(), (20, 15));
+        assert_eq!(doc.pixel(5, 5), Color32::BLACK);
+
+        assert!(history.undo(&mut doc));
+        assert_eq!(doc.size(), (40, 30));
+        assert_eq!(doc.pixel(10, 10), Color32::BLACK);
+
+        assert!(history.redo(&mut doc));
+        assert_eq!(doc.size(), (20, 15));
+        assert_eq!(doc.pixel(5, 5), Color32::BLACK);
+    }
+
+    #[test]
+    fn a_replace_with_identical_documents_is_not_recorded() {
+        let doc = Document::new(4, 4, Color32::WHITE);
+        let mut history = History::default();
+        assert!(!history.record_replace(doc.clone(), doc));
+        assert!(!history.can_undo());
     }
 
     #[test]

@@ -15,7 +15,7 @@ pub const MAX_PIXELS: usize = 32_000_000;
 /// Paint canvas pixels are stored as `Color32` with alpha 255. Imported
 /// transparent images are composited over white, which matches how a Paint
 /// canvas behaves and keeps every blend and texture upload exact.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Document {
     width: usize,
     height: usize,
@@ -261,6 +261,19 @@ impl Document {
         out
     }
 
+    /// Shrink the canvas to `rect`, keeping only those pixels.
+    pub fn crop_to(&mut self, rect: RectI) {
+        let rect = rect.clamp_to(self.width, self.height);
+        if rect.is_empty() {
+            return;
+        }
+        let pixels = self.region(rect);
+        self.width = rect.width() as usize;
+        self.height = rect.height() as usize;
+        self.pixels = pixels;
+        self.mark_all_dirty();
+    }
+
     /// Save as PNG regardless of the path's extension.
     pub fn save_png(&self, path: impl AsRef<Path>) -> Result<(), ImageError> {
         let buffer =
@@ -309,6 +322,25 @@ mod tests {
         std::fs::remove_file(&path).ok();
         assert_eq!(loaded.size(), doc.size());
         assert_eq!(loaded.pixels(), doc.pixels());
+    }
+
+    #[test]
+    fn cropping_keeps_the_selected_pixels() {
+        let mut doc = Document::new(10, 8, Color32::WHITE);
+        doc.set_pixel(2, 1, Color32::RED);
+        doc.crop_to(RectI::new(1, 1, 6, 5));
+        assert_eq!(doc.size(), (5, 4));
+        assert_eq!(doc.pixel(1, 0), Color32::RED);
+        assert!(doc.dirty().is_some());
+    }
+
+    #[test]
+    fn cropping_to_an_empty_rect_is_a_no_op() {
+        let mut doc = Document::new(4, 4, Color32::WHITE);
+        doc.crop_to(RectI::new(2, 2, 2, 2));
+        assert_eq!(doc.size(), (4, 4));
+        doc.crop_to(RectI::new(-5, -5, 2, 2));
+        assert_eq!(doc.size(), (2, 2));
     }
 
     #[test]

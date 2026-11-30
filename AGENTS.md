@@ -36,10 +36,10 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-- 47 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
+- 52 tests, all inline `#[cfg(test)] mod tests`: `paint.rs` 11 (line width, soft
   falloff, flood-fill boundary and tolerance, ellipse geometry, diff bounds),
-  `history.rs` 5, `document.rs` 5, `app.rs` 26 (state, real pointer painting and
-  undo, shape and fill workflows, selection marquee/lift/move/commit, zoom
+  `history.rs` 7, `document.rs` 7, `app.rs` 27 (state, real pointer painting and
+  undo, shape and fill workflows, selection marquee/lift/move/commit, crop, zoom
   shortcuts, dialogs, UI snapshots). `tests/` holds only `tests/snapshots/`.
 - UI tests drive the real `PaintApp::show` through an `egui_kittest::Harness`
   (`harness()` / `harness_sized()` in `app.rs`), so new UI behaviour is tested
@@ -58,13 +58,14 @@ cargo clippy --all-targets -- -D warnings
 
 ## Layout
 
-- `src/document.rs` — the opaque RGBA canvas, pixel access, PNG import/export,
-  dirty tracking. The only module that encodes or decodes image files.
+- `src/document.rs` — the opaque RGBA canvas, pixel access, cropping, PNG
+  import/export, dirty tracking. The only module that encodes or decodes image files.
 - `src/paint.rs` — brushes (coverage from the distance to each stroke segment),
   scanline flood fill, shape rasterisation, spray, diff bounds. Pure functions
   over pixels and colors; no egui widgets.
 - `src/history.rs` — bounded undo/redo of cropped before/after regions
-  (96 MB / 256 edits by default), and the bookkeeping that keeps them cropped.
+  (96 MB / 256 edits by default), whole-document entries for size-changing
+  edits such as crop, and the bookkeeping that keeps regions cropped.
 - `src/geom.rs` — geometry helpers shared by `paint` and `app`.
 - `src/app.rs` — `PaintApp`: immediate-mode UI, canvas transform, input mapping,
   selection state, the floating lift and its marquee, dialogs, file workflows,

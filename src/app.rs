@@ -54,6 +54,7 @@ enum UiAction {
     ClearSelection,
     SelectAll,
     Deselect,
+    CropToSelection,
     ZoomIn,
     ZoomOut,
     Fit,
@@ -387,6 +388,14 @@ impl PaintApp {
                 if menu_entry(ui, "Default Colors", Some(KeyShortcut::DEFAULT), true) {
                     self.primary = Color32::from_rgb(31, 29, 26);
                     self.secondary = Color32::WHITE;
+                    ui.close();
+                }
+            });
+
+            ui.menu_button("Image", |ui| {
+                let can_crop = self.selection.is_some_and(|sel| !sel.is_empty());
+                if menu_entry(ui, "Crop to Selection", Some(cmd_shift(Key::X)), can_crop) {
+                    *action = Some(UiAction::CropToSelection);
                     ui.close();
                 }
             });
@@ -783,6 +792,7 @@ impl PaintApp {
                 } else if self.history.undo(&mut self.doc) {
                     self.dirty = true;
                     self.pointer_image = None;
+                    self.refit_if_resized();
                 }
             }
             UiAction::Redo => {
@@ -791,12 +801,14 @@ impl PaintApp {
                 } else if self.history.redo(&mut self.doc) {
                     self.dirty = true;
                     self.pointer_image = None;
+                    self.refit_if_resized();
                 }
             }
             UiAction::ClearCanvas => self.clear_canvas(),
             UiAction::ClearSelection => self.clear_selection(),
             UiAction::SelectAll => self.select_all(),
             UiAction::Deselect => self.deselect(),
+            UiAction::CropToSelection => self.crop_to_selection(),
             UiAction::ZoomIn => {
                 let viewport = self.zoom_viewport(ctx);
                 self.set_zoom_at(self.zoom * 1.25, viewport.center(), viewport);
@@ -868,6 +880,8 @@ impl PaintApp {
                 && hit(Modifiers::NONE, Key::Escape))
         {
             *action = Some(UiAction::Deselect);
+        } else if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::X) {
+            *action = Some(UiAction::CropToSelection);
         } else if hit(Modifiers::NONE, Key::X) {
             std::mem::swap(&mut self.primary, &mut self.secondary);
         } else if hit(Modifiers::NONE, Key::D) {
@@ -1724,6 +1738,47 @@ impl PaintApp {
         self.selection = Some(self.doc.bounds());
     }
 
+    /// Shrink the canvas to the selection, as one undoable edit.
+    fn crop_to_selection(&mut self) {
+        self.commit_floating();
+        let Some(sel) = self.selection else {
+            return;
+        };
+        let rect = sel.clamp_to(self.doc.width(), self.doc.height());
+        if rect.is_empty() {
+            return;
+        }
+        if rect.width() as usize == self.doc.width() && rect.height() as usize == self.doc.height()
+        {
+            self.selection = None;
+            return;
+        }
+        let before = self.doc.clone();
+        self.doc.crop_to(rect);
+        self.history.record_replace(before, self.doc.clone());
+        self.selection = None;
+        self.texture = None;
+        self.texture_size = [0, 0];
+        self.fit_pending = true;
+        self.auto_fit = true;
+        self.dirty = true;
+        self.toast(format!(
+            "Cropped to {} × {}",
+            self.doc.width(),
+            self.doc.height()
+        ));
+    }
+
+    /// Refit the view when undo or redo restores a differently sized canvas.
+    fn refit_if_resized(&mut self) {
+        if self.texture_size != [self.doc.width(), self.doc.height()] {
+            self.texture = None;
+            self.texture_size = [0, 0];
+            self.fit_pending = true;
+            self.auto_fit = true;
+        }
+    }
+
     fn pick_color(&mut self, pos: Pos2, button: egui::PointerButton) {
         let x = pos.x.floor() as i32;
         let y = pos.y.floor() as i32;
@@ -2192,11 +2247,13 @@ impl PaintApp {
             ("Brush size", "[ and ]"),
         ];
         let select_all = ctx.format_shortcut(&cmd(Key::A));
+        let crop = ctx.format_shortcut(&cmd_shift(Key::X));
         let editing = [
             ("Undo", undo.as_str()),
             ("Redo", redo.as_str()),
             ("Select all", select_all.as_str()),
             ("Deselect", "Esc"),
+            ("Crop to selection", crop.as_str()),
             ("Clear selection / canvas", "Delete"),
         ];
         let file = [
@@ -3210,6 +3267,51 @@ mod tests {
             Some(before),
             "one undo should restore the canvas"
         );
+    }
+
+    #[test]
+    fn cropping_to_the_selection_resizes_and_undoes() {
+        let mut h = harness();
+        h.run();
+        h.state_mut().tool = Tool::Brush;
+        h.state_mut().brush_size = 12.0;
+        h.state_mut().primary = Color32::from_rgb(200, 30, 30);
+        let canvas = h
+            .state()
+            .last_canvas_rect
+            .expect("canvas should be laid out");
+        let zoom = h.state().zoom;
+        let screen = |x: f32, y: f32| canvas.min + vec2(x, y) * zoom;
+
+        pointer_drag(&mut h, screen(190.0, 150.0), screen(210.0, 150.0));
+        h.run();
+        let ink = h.state().doc.pixel(200, 150);
+        assert_ne!(ink, Color32::WHITE, "the stroke should paint");
+
+        let sel = drag_selection(&mut h, screen(100.0, 60.0), screen(300.0, 240.0));
+        let size_before = h.state().doc.size();
+
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::X);
+        h.run();
+
+        assert_eq!(
+            h.state().doc.size(),
+            (sel.width() as usize, sel.height() as usize)
+        );
+        assert_eq!(
+            h.state().doc.pixel(200 - sel.x0, 150 - sel.y0),
+            ink,
+            "the painted pixels should survive the crop"
+        );
+        assert!(
+            h.state().selection.is_none(),
+            "cropping consumes the marquee"
+        );
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(h.state().doc.size(), size_before);
+        assert_eq!(h.state().doc.pixel(200, 150), ink);
     }
 
     #[test]
