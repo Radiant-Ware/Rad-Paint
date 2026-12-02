@@ -102,10 +102,20 @@ jobs:
           cp target/release/rad_paint "dist/$name/"
           cp packaging/rad-paint.desktop packaging/rad-paint.svg LICENSE README.md CHANGELOG.md "dist/$name/"
           tar -C dist -czf "target/release/$name.tar.gz" "$name"
+      - name: AppImage
+        run: |
+          # No FUSE on the runners: extract appimagetool once and use its AppRun.
+          curl -fsSL -o /tmp/appimagetool.AppImage \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x /tmp/appimagetool.AppImage
+          (cd /tmp && ./appimagetool.AppImage --appimage-extract >/dev/null)
+          APPIMAGETOOL="/tmp/squashfs-root/AppRun" packaging/make-appimage.sh
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: target/release/RadPaint-*-linux-x86_64.tar.gz
+          path: |
+            target/release/RadPaint-*-linux-x86_64.tar.gz
+            target/release/RadPaint-*-x86_64.AppImage
           if-no-files-found: error
 
   publish:
