@@ -63,7 +63,7 @@ jobs:
           key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-release-
       - name: Build bundle
-        run: packaging/make-app.sh
+        run: sh packaging/make-app.sh
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -109,7 +109,7 @@ jobs:
             "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
           chmod +x /tmp/appimagetool.AppImage
           (cd /tmp && ./appimagetool.AppImage --appimage-extract >/dev/null)
-          APPIMAGETOOL="/tmp/squashfs-root/AppRun" packaging/make-appimage.sh
+          APPIMAGETOOL="/tmp/squashfs-root/AppRun" sh packaging/make-appimage.sh
       - uses: actions/upload-artifact@v4
         with:
           name: linux
