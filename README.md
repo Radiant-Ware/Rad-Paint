@@ -135,11 +135,14 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-CI runs the same gate on Tangled spindles: `.tangled/workflows/ci.yml` checks
-formatting, clippy and the tests on pushes to `dominant`, on pull requests, and
-on manual runs. The snapshot tests are skipped there, because they compare
-pixels rendered by a GPU adapter; run them locally. The repository's spindle is
-selected under **Settings → Pipelines**.
+CI runs the same gate on GitHub Actions: `.github/workflows/ci.yml` checks
+formatting, clippy and the tests on pushes to `dominant`, on pull requests and on
+manual runs. The snapshot tests are skipped there, because they compare pixels
+rendered by a GPU adapter; run them locally.
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds the Windows
+zip and MSI, the macOS app bundle and a Linux tarball, and attaches them to a
+GitHub release.
 
 The suite has 79 tests covering the raster algorithms (line width, soft
 falloff, flood-fill boundaries and tolerance, ellipse geometry, diff bounds),

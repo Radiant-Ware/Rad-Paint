@@ -46,10 +46,11 @@ cargo clippy --all-targets -- -D warnings
   `tests/snapshots/`.
 - Tests never touch the OS clipboard: `selection_rgba` and `paste_image` carry
   the pixel plumbing that is worth testing, and the arboard calls stay thin.
-- CI lives in `.tangled/workflows/ci.yml` (Tangled spindles): a NixOS microVM
-  pins the toolchain with rustup, caches Cargo, and runs `fmt --check`,
-  `clippy -D warnings` and `cargo test -- --skip snapshot`. The snapshot tier is
-  local-only because it needs a GPU adapter.
+- CI lives in `.github/workflows/`: `ci.yml` pins Rust 1.97.1, caches Cargo and
+  runs `fmt --check`, `clippy -D warnings` and `cargo test -- --skip snapshot`
+  (the snapshot tier needs a GPU adapter, so it is local-only). `release.yml`
+  runs for a `v*` tag: Windows zip + MSI (WiX 5 via `setup-dotnet`), macOS app
+  bundle and a Linux tarball, published as a GitHub release.
 - UI tests drive the real `PaintApp::show` through an `egui_kittest::Harness`
   (`harness()` / `harness_sized()` in `app.rs`), so new UI behaviour is tested
   by stepping the actual interface, not by calling internals behind it.

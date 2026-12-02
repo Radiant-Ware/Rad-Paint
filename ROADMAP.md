@@ -40,9 +40,9 @@ Nothing here is scheduled.
   Authenticode for the Windows packages.
 - **Wayland verification.** The clipboard enables arboard's
   `wayland-data-control`, but this has only been built on Windows.
-- **Snapshot coverage in CI.** CI runs the non-snapshot tests on a spindle; the
-  snapshot tier stays local because it needs a wgpu adapter, and its images are
-  rendered on Windows.
+- **Snapshot coverage in CI.** CI runs the non-snapshot tests on GitHub Actions;
+  the snapshot tier stays local because it needs a wgpu adapter, and its images
+  are rendered on Windows.
 - **Crash/quit edge cases.** A pending floating selection or curve draft is
   discarded on quit; the unsaved-changes prompt covers the document, not those
   drafts.
