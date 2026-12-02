@@ -15,8 +15,11 @@
 
     <SummaryInformation Description="Rad Paint, a fast and friendly paint program" />
 
-    <!-- A newer version replaces an older one instead of installing beside it. -->
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Rad Paint is already installed." />
+    <!-- A newer version replaces an older one instead of installing beside it.
+         Equal versions count too: every build gets a fresh ProductCode, so
+         without this a rebuilt 1.0.0 would sit beside the previous install. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Rad Paint is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <!-- The icon comes out of the executable itself. -->

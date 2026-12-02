@@ -35,7 +35,8 @@ First release: the features the 0.1 README deferred are all in.
   opening, and unsaved-change prompts.
 - The Windows build embeds the app icon and version metadata;
   `packaging/make-zip.ps1` builds a portable zip and
-  `packaging/make-msi.ps1` an MSI installer (WiX 5).
+  `packaging/make-msi.ps1` an MSI installer (WiX 5). Reinstalling the same
+  version replaces the previous installation instead of sitting beside it.
 - `packaging/make-app.sh` builds a macOS `.app` bundle and zip.
 - Windows release builds are windowed applications and no longer open a console
   window; debug builds keep it for logs.
