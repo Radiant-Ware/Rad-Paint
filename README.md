@@ -177,9 +177,11 @@ The file is a plain `theme=light`, `theme=dark` or `theme=system` line.
 `cargo build --release` produces the single binary in `target/release/rad_paint`.
 
 On Linux, `packaging/make-appimage.sh` wraps it in an AppImage
-(`target/release/RadPaint-<version>-x86_64.AppImage`); it needs `appimagetool`,
-and `VERSION=` and `ARCH=` override the name. The desktop entry and the vector
-icon live in `packaging/`.
+(`target/release/RadPaint-<version>-x86_64.AppImage`); it needs `appimagetool`
+(`APPIMAGETOOL=` points at one that is already extracted), and `VERSION=` and
+`ARCH=` override the name. The desktop entry, the vector icon and the `AppRun`
+entry point live in `packaging/`. The release workflow builds both the AppImage
+and a plain tarball on the Linux runner.
 
 A Windows build embeds the app icon and version metadata: `build.rs` compiles
 `packaging/rad-paint.ico` into the executable, and `cargo run --example icon`
